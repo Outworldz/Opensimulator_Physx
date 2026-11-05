@@ -763,6 +763,32 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             m_physics.RemovePrim(lift);
         }
 
+        [Test]
+        public void WalkingAvatarPushesARestingBall()
+        {
+            float[] heights = new float[RegionSize * RegionSize];
+            for (int i = 0; i < heights.Length; i++)
+                heights[i] = 21f;
+            m_physics.SetTerrain(heights);
+
+            PhysicsActor ball = m_physics.AddPrimShape("ball/1", PrimitiveBaseShape.CreateSphere(), new Vector3(122f, 128f, 21.5f),
+                new Vector3(1f, 1f, 1f), Quaternion.Identity, true, false, 0, 6000);
+            Vector3 size = new Vector3(0.45f, 0.6f, 1.8f);
+            PhysicsActor avatar = m_physics.AddAvatar("Pusher", new Vector3(120f, 128f, 22f), Vector3.Zero, size, false);
+            RunFor(1000);
+            Assert.AreEqual(122f, ball.Position.X, 0.05f, "the ball must rest before the push");
+
+            avatar.TargetVelocity = new Vector3(3f, 0f, 0f);
+            RunFor(2000);
+            avatar.TargetVelocity = Vector3.Zero;
+
+            Assert.Greater(ball.Position.X, 124f, "walking into a physical ball must roll it away");
+            Assert.Greater(ball.Position.X, avatar.Position.X, "the ball stays ahead of the avatar");
+
+            m_physics.RemoveAvatar(avatar);
+            m_physics.RemovePrim(ball);
+        }
+
         /// <summary>Simulate for about the given wall time; the scene's accumulator needs real time to pass.</summary>
         private void RunFor(int milliseconds)
         {

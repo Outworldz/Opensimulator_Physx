@@ -1247,6 +1247,25 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             }
         }
 
+        /// <summary>
+        /// An avatar walking into a dynamic prim pushes it. PhysX character
+        /// controllers do not push bodies themselves (that needs a hit-report
+        /// callback MagicPhysX cannot provide), so the scene applies the
+        /// velocity change a plain collision of the two masses would give,
+        /// in the walking direction only. Called under the scene lock.
+        /// </summary>
+        internal void PushedByAvatar(Vector3 direction, float speed, float avatarMass, float dt)
+        {
+            if (!m_isDynamic || m_selected || m_actor == IntPtr.Zero)
+                return;
+            float gap = speed - Vector3.Dot(m_velocity, direction);
+            if (gap <= 0f)
+                return;
+            float change = gap * avatarMass / (avatarMass + TotalMass);
+            m_api.AddBodyAcceleration(m_actor, direction * (change / dt));
+            m_zeroFlag = false;
+        }
+
         public override void AvatarJump(float forceZ) { }
 
         public override void AddAngularForce(Vector3 force, bool pushforce)

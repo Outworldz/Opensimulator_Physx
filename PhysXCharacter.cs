@@ -198,7 +198,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                     Name, m_position.Z - m_size.Z * 0.5f, m_position.X, m_position.Y, terrain, m_position.Z - m_size.Z * 0.5f - terrain);
             }
 
-            bool onObject = ReportObjectContacts(stepVelocity);
+            bool onObject = ReportObjectContacts(stepVelocity, dt);
 
             if (m_eventSubscription > 0)
             {
@@ -225,7 +225,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         /// the avatar but do not touch it. Returns true when the avatar stands
         /// on an object rather than the terrain.
         /// </summary>
-        private bool ReportObjectContacts(Vector3 stepVelocity)
+        private bool ReportObjectContacts(Vector3 stepVelocity, float dt)
         {
             float halfHeight = CapsuleHeight(m_size) * 0.5f;
             int count = m_api.OverlapCapsule(m_position, CapsuleRadius + 0.06f, halfHeight + 0.04f,
@@ -260,6 +260,13 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 touchedSolid = true;
                 if (below && standingOn == null)
                     standingOn = prim;
+                if (!below && !m_flying)
+                {
+                    // Walking into a body pushes it along at up to walking speed.
+                    float speed = Vector3.Dot(new Vector3(m_targetVelocity.X, m_targetVelocity.Y, 0f), normal);
+                    if (speed > 0f)
+                        prim.PushedByAvatar(normal, speed, Mass, dt);
+                }
                 if (m_eventSubscription > 0)
                     AddCollisionEvent(prim.LocalID, contact);
                 ContactPoint reverse = contact;
