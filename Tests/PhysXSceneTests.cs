@@ -244,6 +244,44 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             m_physics.RemoveAvatar(avatar);
         }
 
+        [Test]
+        public void AvatarStandsOnStaticBoxAndMeshedPrimsBuild()
+        {
+            float[] heights = new float[RegionSize * RegionSize];
+            for (int i = 0; i < heights.Length; i++)
+                heights[i] = 21f;
+            m_physics.SetTerrain(heights);
+
+            // A 4x4x2 box resting on the ground: top face at 23 m.
+            PrimitiveBaseShape boxShape = PrimitiveBaseShape.CreateBox();
+            PhysicsActor box = m_physics.AddPrimShape("box/1", boxShape, new Vector3(128f, 128f, 22f),
+                new Vector3(4f, 4f, 2f), Quaternion.Identity, false, false, 0, 1000);
+            Assert.IsInstanceOf<PhysXPrim>(box, "a plain box must get a real actor");
+
+            // A hollow cylinder cannot be a native shape: it goes through the mesher.
+            PrimitiveBaseShape tube = PrimitiveBaseShape.CreateCylinder();
+            tube.ProfileHollow = 20000;
+            PhysicsActor meshed = m_physics.AddPrimShape("tube/2", tube, new Vector3(140f, 128f, 22f),
+                new Vector3(2f, 2f, 2f), Quaternion.Identity, false, false, 0, 1001);
+            Assert.IsInstanceOf<PhysXPrim>(meshed, "a hollow prim must mesh and still get an actor");
+
+            Vector3 size = new Vector3(0.45f, 0.6f, 1.8f);
+            PhysicsActor avatar = m_physics.AddAvatar("Stander", new Vector3(128f, 128f, 26f), Vector3.Zero, size, false);
+            RunFor(2500);
+
+            Assert.IsTrue(avatar.CollidingGround);
+            Assert.AreEqual(23f + size.Z / 2f, avatar.Position.Z, 0.12f, "avatar must stand on top of the box, not the terrain");
+
+            // Move the box away: the avatar should drop to the terrain.
+            box.Position = new Vector3(100f, 100f, 22f);
+            RunFor(2500);
+            Assert.AreEqual(21f + size.Z / 2f, avatar.Position.Z, 0.12f, "after the box moves the avatar lands on terrain");
+
+            m_physics.RemoveAvatar(avatar);
+            m_physics.RemovePrim(box);
+            m_physics.RemovePrim(meshed);
+        }
+
         /// <summary>Simulate for about the given wall time; the scene's accumulator needs real time to pass.</summary>
         private void RunFor(int milliseconds)
         {

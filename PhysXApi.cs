@@ -145,6 +145,145 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             return heightScale;
         }
 
+        #region Shapes
+
+        private IntPtr CreateShape(PxGeometry* geometry)
+        {
+            PxShape* shape = PxPhysics_createShape_mut(s_physics, geometry, m_defaultMaterial, true,
+                PxShapeFlags.SimulationShape | PxShapeFlags.SceneQueryShape);
+            return (IntPtr)shape;
+        }
+
+        public IntPtr CreateBoxShape(Vector3 size)
+        {
+            PxBoxGeometry geom = PxBoxGeometry_new(size.X * 0.5f, size.Y * 0.5f, size.Z * 0.5f);
+            return CreateShape((PxGeometry*)&geom);
+        }
+
+        public IntPtr CreateSphereShape(float radius)
+        {
+            PxSphereGeometry geom = PxSphereGeometry_new(radius);
+            return CreateShape((PxGeometry*)&geom);
+        }
+
+        /// <summary>
+        /// Cook a triangle mesh from a mesher's pinned float vertices and int
+        /// indices (strides in bytes) and wrap it in a shape. The mesh data is
+        /// copied by PhysX; the caller may release the source afterwards.
+        /// Returns IntPtr.Zero if cooking fails.
+        /// </summary>
+        public IntPtr CreateTriangleMeshShape(IntPtr vertices, int vertexStride, int vertexCount,
+            IntPtr indices, int triStride, int indexCount, out int triangleCount)
+        {
+            triangleCount = 0;
+            PxTriangleMeshDesc desc = PxTriangleMeshDesc_new();
+            desc.points.data = (void*)vertices;
+            desc.points.stride = (uint)vertexStride;
+            desc.points.count = (uint)vertexCount;
+            desc.triangles.data = (void*)indices;
+            desc.triangles.stride = (uint)triStride;
+            desc.triangles.count = (uint)(indexCount / 3);
+            if (!PxTriangleMeshDesc_isValid(&desc))
+                return IntPtr.Zero;
+
+            PxCookingParams cookParams = PxCookingParams_new(PxPhysics_getTolerancesScale(s_physics));
+            PxTriangleMeshCookingResult result;
+            PxTriangleMesh* mesh = phys_PxCreateTriangleMesh(&cookParams, &desc,
+                PxPhysics_getPhysicsInsertionCallback_mut(s_physics), &result);
+            if (mesh == null)
+                return IntPtr.Zero;
+
+            triangleCount = (int)PxTriangleMesh_getNbTriangles(mesh);
+            PxMeshScale scale = PxMeshScale_new();
+            PxTriangleMeshGeometry geom = PxTriangleMeshGeometry_new(mesh, &scale, (PxMeshGeometryFlags)0);
+            IntPtr shape = CreateShape((PxGeometry*)&geom);
+            // The shape holds its own reference to the mesh.
+            PxTriangleMesh_release_mut(mesh);
+            return shape;
+        }
+
+        /// <summary>
+        /// Cook a convex hull from pinned float vertices (stride in bytes) and
+        /// wrap it in a shape. Returns IntPtr.Zero if cooking fails.
+        /// </summary>
+        public IntPtr CreateConvexShape(IntPtr vertices, int vertexStride, int vertexCount, out int hullVertexCount)
+        {
+            hullVertexCount = 0;
+            PxConvexMeshDesc desc = PxConvexMeshDesc_new();
+            desc.points.data = (void*)vertices;
+            desc.points.stride = (uint)vertexStride;
+            desc.points.count = (uint)vertexCount;
+            desc.flags = PxConvexFlags.ComputeConvex;
+
+            PxCookingParams cookParams = PxCookingParams_new(PxPhysics_getTolerancesScale(s_physics));
+            PxConvexMeshCookingResult result;
+            PxConvexMesh* mesh = phys_PxCreateConvexMesh(&cookParams, &desc,
+                PxPhysics_getPhysicsInsertionCallback_mut(s_physics), &result);
+            if (mesh == null)
+                return IntPtr.Zero;
+
+            hullVertexCount = (int)PxConvexMesh_getNbVertices(mesh);
+            PxMeshScale scale = PxMeshScale_new();
+            PxConvexMeshGeometry geom = PxConvexMeshGeometry_new(mesh, &scale, (PxConvexMeshGeometryFlags)0);
+            IntPtr shape = CreateShape((PxGeometry*)&geom);
+            PxConvexMesh_release_mut(mesh);
+            return shape;
+        }
+
+        public void ReleaseShape(IntPtr shape)
+        {
+            if (shape != IntPtr.Zero)
+                PxShape_release_mut((PxShape*)shape);
+        }
+
+        #endregion
+
+        #region Rigid actors
+
+        private static PxTransform ToTransform(Vector3 position, Quaternion rotation)
+        {
+            PxVec3 p = PxVec3_new_3(position.X, position.Y, position.Z);
+            PxQuat q = PxQuat_new_3(rotation.X, rotation.Y, rotation.Z, rotation.W);
+            return PxTransform_new_5(&p, &q);
+        }
+
+        /// <summary>Create a static actor with one shape and add it to the scene.</summary>
+        public IntPtr CreateStaticActor(Vector3 position, Quaternion rotation, IntPtr shape)
+        {
+            PxTransform pose = ToTransform(position, rotation);
+            PxRigidStatic* actor = PxPhysics_createRigidStatic_mut(s_physics, &pose);
+            if (actor == null)
+                return IntPtr.Zero;
+            PxRigidActor_attachShape_mut((PxRigidActor*)actor, (PxShape*)shape);
+            PxScene_addActor_mut(m_scene, (PxActor*)actor, null);
+            return (IntPtr)actor;
+        }
+
+        public void SetActorPose(IntPtr actor, Vector3 position, Quaternion rotation)
+        {
+            PxTransform pose = ToTransform(position, rotation);
+            PxRigidActor_setGlobalPose_mut((PxRigidActor*)actor, &pose, true);
+        }
+
+        public void ReplaceActorShape(IntPtr actor, IntPtr oldShape, IntPtr newShape)
+        {
+            if (oldShape != IntPtr.Zero)
+                PxRigidActor_detachShape_mut((PxRigidActor*)actor, (PxShape*)oldShape, true);
+            if (newShape != IntPtr.Zero)
+                PxRigidActor_attachShape_mut((PxRigidActor*)actor, (PxShape*)newShape);
+        }
+
+        /// <summary>Remove the actor from the scene and release it and its exclusive shapes.</summary>
+        public void RemoveActor(IntPtr actor)
+        {
+            if (actor == IntPtr.Zero)
+                return;
+            PxScene_removeActor_mut(m_scene, (PxActor*)actor, true);
+            PxRigidActor_release_mut((PxRigidActor*)actor);
+        }
+
+        #endregion
+
         #region Character controllers
 
         /// <summary>

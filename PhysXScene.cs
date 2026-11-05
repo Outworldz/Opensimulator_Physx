@@ -53,10 +53,14 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         private PhysXApi m_api;
         private IMesher m_mesher;
         private readonly List<PhysXCharacter> m_characters = new List<PhysXCharacter>();
+        private readonly List<PhysXPrim> m_prims = new List<PhysXPrim>();
         private float m_gravity = -9.8f;
 
         /// <summary>Taken for every native call outside Simulate.</summary>
         internal object SimLock { get { return m_simLock; } }
+
+        /// <summary>The region's mesher (ubODEMeshmerizer), available after RegionLoaded.</summary>
+        internal IMesher Mesher { get { return m_mesher; } }
 
         // Fixed step, matching ubOde's 50 Hz. Half a step of slack avoids
         // taking a step when the heartbeat arrives slightly early.
@@ -180,11 +184,40 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         public override PhysicsActor AddPrimShape(string primName, PrimitiveBaseShape pbs, Vector3 position,
                                                   Vector3 size, Quaternion rotation, bool isPhysical, uint localid)
         {
-            return PhysicsActor.Null;
+            return AddPrimShape(primName, pbs, position, size, rotation, isPhysical, false, 0, localid);
         }
 
-        public override void RemovePrim(PhysicsActor prim)
+        public override PhysicsActor AddPrimShape(string primName, PrimitiveBaseShape pbs, Vector3 position,
+                                                  Vector3 size, Quaternion rotation, bool isPhysical, bool isPhantom, byte shapetype, uint localid)
         {
+            if (m_api == null)
+                return PhysicsActor.Null;
+
+            PhysXPrim prim;
+            lock (m_simLock)
+            {
+                prim = new PhysXPrim(primName, this, m_api, pbs, position, size, rotation, isPhysical, isPhantom, shapetype, localid);
+                if (!prim.IsValid)
+                {
+                    m_log.ErrorFormat("[PHYSX] {0}: could not create an actor for {1}", PhysicsSceneName, primName);
+                    prim.Release();
+                    return PhysicsActor.Null;
+                }
+                m_prims.Add(prim);
+            }
+            return prim;
+        }
+
+        public override void RemovePrim(PhysicsActor actor)
+        {
+            if (actor is not PhysXPrim prim)
+                return;
+
+            lock (m_simLock)
+            {
+                m_prims.Remove(prim);
+                prim.Release();
+            }
         }
 
         public override float Simulate(float reqTimeStep)
@@ -288,6 +321,9 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                     foreach (PhysXCharacter character in m_characters)
                         character.Release();
                     m_characters.Clear();
+                    foreach (PhysXPrim prim in m_prims)
+                        prim.Release();
+                    m_prims.Clear();
 
                     m_api.Dispose();
                     m_api = null;
