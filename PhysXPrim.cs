@@ -107,6 +107,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         private PIDHoverType m_hoverType;
 
         private PhysXDynamics m_vehicle;
+        private float m_frictionFactor = 1f;
 
         // A non-physical prim that a script moves becomes kinematic, so it
         // pushes bodies and carries avatars (the InWorldz KinematicManager
@@ -181,6 +182,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 : PhysXApi.ShapeKind.Solid;
             m_api.SetShapeKind(m_shape, shapeKind);
             m_api.SetShapeMaterial(m_shape, m_friction, m_restitution);
+            m_frictionFactor = 1f;
             if (shapeKind != PhysXApi.ShapeKind.Solid)
                 kind += " " + shapeKind.ToString().ToLowerInvariant();
 
@@ -286,7 +288,10 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             float mass = TotalMass;
             Vector3 force = m_constantForce;
             if (m_vehicle != null && m_vehicle.Type != Vehicle.TYPE_NONE)
+            {
                 m_vehicle.Step();      // handles gravity and buoyancy itself
+                ApplyFrictionFactor(m_vehicle.FrictionFactor);
+            }
             else if (!ApplyMotionControl(dt, gravity, mass, ref force))
             {
                 float factor = (1f - m_buoyancy) * m_gravModifier;
@@ -711,6 +716,27 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             ApplyMaterial();
         }
 
+        /// <summary>
+        /// ubOde scales a vehicle's contact friction by its FrictionFactor:
+        /// zero while the linear motor runs, so the vehicle can turn, one
+        /// otherwise. PhysX has no per-contact hook in this binding, so the
+        /// factor goes onto the linkset's shape materials when it changes.
+        /// Called under the scene lock.
+        /// </summary>
+        private void ApplyFrictionFactor(float factor)
+        {
+            if (factor == m_frictionFactor)
+                return;
+            m_frictionFactor = factor;
+            if (m_shape != IntPtr.Zero)
+                m_api.SetShapeMaterial(m_shape, m_friction * factor, m_restitution);
+            foreach (PhysXPrim child in m_children)
+            {
+                if (child.m_shape != IntPtr.Zero)
+                    m_api.SetShapeMaterial(child.m_shape, child.m_friction * factor, child.m_restitution);
+            }
+        }
+
         /// <summary>Push the current friction and restitution onto this prim's shape.</summary>
         private void ApplyMaterial()
         {
@@ -718,6 +744,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             {
                 if (m_shape != IntPtr.Zero)
                     m_api.SetShapeMaterial(m_shape, m_friction, m_restitution);
+                m_frictionFactor = 1f;
             }
         }
 
@@ -820,6 +847,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                     if (value == (int)Vehicle.TYPE_NONE)
                     {
                         m_vehicle = null;
+                        ApplyFrictionFactor(1f);
                         return;
                     }
                     m_vehicle ??= new PhysXDynamics(this, m_scene);

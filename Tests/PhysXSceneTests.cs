@@ -663,6 +663,36 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
         }
 
         [Test]
+        public void CarVehicleTurnsWithItsAngularMotor()
+        {
+            float[] heights = new float[RegionSize * RegionSize];
+            for (int i = 0; i < heights.Length; i++)
+                heights[i] = 21f;
+            m_physics.SetTerrain(heights);
+
+            PhysicsActor car = m_physics.AddPrimShape("car/2", PrimitiveBaseShape.CreateBox(), new Vector3(100f, 100f, 21.6f),
+                new Vector3(3f, 1.5f, 1f), Quaternion.Identity, true, false, 0, 9100);
+            RunFor(1000);
+            car.VehicleType = (int)Vehicle.TYPE_CAR;
+
+            // Drive and steer left, refreshing both motors as a car script does.
+            for (int i = 0; i < 2; i++)
+            {
+                car.VehicleVectorParam((int)Vehicle.LINEAR_MOTOR_DIRECTION, new Vector3(8f, 0f, 0f));
+                car.VehicleVectorParam((int)Vehicle.ANGULAR_MOTOR_DIRECTION, new Vector3(0f, 0f, 1.5f));
+                RunFor(500);
+            }
+
+            Vector3 forward = Vector3.UnitX * car.Orientation;
+            float yaw = (float)Math.Atan2(forward.Y, forward.X);
+            Assert.Greater(yaw, 0.3f, "the angular motor turns the car left while it drives");
+            Assert.Less(yaw, 3f, "a second of steering is well under half a turn");
+
+            car.VehicleType = (int)Vehicle.TYPE_NONE;
+            m_physics.RemovePrim(car);
+        }
+
+        [Test]
         public void RayCastsHonourFiltersAndReportLocalIDs()
         {
             float[] heights = new float[RegionSize * RegionSize];

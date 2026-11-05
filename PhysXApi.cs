@@ -424,6 +424,10 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             if (!m_materials.TryGetValue(key, out IntPtr material))
             {
                 material = (IntPtr)PxPhysics_createMaterial_mut(s_physics, friction, friction, restitution);
+                // ubOde combines friction as sqrt(mu1 * mu2), so a frictionless
+                // side always wins; PhysX averages unless told otherwise.
+                if (friction == 0f)
+                    PxMaterial_setFrictionCombineMode_mut((PxMaterial*)material, PxCombineMode.Min);
                 m_materials[key] = material;
             }
             return material;
