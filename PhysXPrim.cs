@@ -1174,6 +1174,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 {
                     m_pidTarget = value;
                     WakeIfDynamic();
+                    m_log.DebugFormat("[PHYSX] {0}: move to target {1} from {2}, tau {3}, {4}{5}{6}", Name, value, m_position, m_pidTau,
+                        m_isDynamic ? "dynamic" : "not dynamic", m_selected ? ", selected" : "", m_parent != null ? ", linked child" : "");
                 }
             }
         }

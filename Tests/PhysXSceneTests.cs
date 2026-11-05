@@ -719,6 +719,34 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
         }
 
         [Test]
+        public void SmallBirdFollowsMoveToTarget()
+        {
+            float[] heights = new float[RegionSize * RegionSize];
+            for (int i = 0; i < heights.Length; i++)
+                heights[i] = 21f;
+            m_physics.SetTerrain(heights);
+
+            // A bird script: a tiny root prim made physical, then llMoveToTarget
+            // to a new point every three seconds with tau = distance / speed.
+            PhysicsActor bird = m_physics.AddPrimShape("bird/1", PrimitiveBaseShape.CreateBox(), new Vector3(80f, 80f, 23f),
+                new Vector3(0.0636f, 0.2078f, 0.2078f), Quaternion.Identity, false, false, 0, 9300);
+            bird.IsPhysical = true;
+            int updates = 0;
+            bird.OnRequestTerseUpdate += () => updates++;
+
+            Vector3 target = new Vector3(84f, 82f, 24f);
+            bird.PIDTarget = target;
+            bird.PIDTau = 2f;
+            bird.PIDActive = true;
+            RunFor(3000);
+
+            Assert.Less(Vector3.Distance(bird.Position, target), 1f, "the bird reaches its target");
+            Assert.Greater(updates, 3, "and the viewer is told it moved");
+
+            m_physics.RemovePrim(bird);
+        }
+
+        [Test]
         public void RayCastsHonourFiltersAndReportLocalIDs()
         {
             float[] heights = new float[RegionSize * RegionSize];
