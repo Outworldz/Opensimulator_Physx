@@ -201,6 +201,49 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             m_physics.RemoveAvatar(avatar);
         }
 
+        [Test]
+        public void SubscribedAvatarReportsGroundContactOnLanding()
+        {
+            float[] heights = new float[RegionSize * RegionSize];
+            for (int i = 0; i < heights.Length; i++)
+                heights[i] = 21f;
+            m_physics.SetTerrain(heights);
+
+            PhysicsActor avatar = m_physics.AddAvatar("Lander", new Vector3(128f, 128f, 24f), Vector3.Zero, new Vector3(0.45f, 0.6f, 1.8f), false);
+
+            int updates = 0;
+            bool sawGround = false;
+            bool sawEmptyAfterGround = false;
+            avatar.OnCollisionUpdate += e =>
+            {
+                updates++;
+                CollisionEventUpdate update = (CollisionEventUpdate)e;
+                if (update.m_objCollisionList.ContainsKey(0))
+                    sawGround = true;
+                else if (sawGround && update.Count == 0)
+                    sawEmptyAfterGround = true;
+            };
+            avatar.SubscribeEvents(100);
+            Assert.IsTrue(avatar.SubscribedEvents());
+
+            RunFor(2000);
+            Assert.IsTrue(avatar.CollidingGround);
+            Assert.IsTrue(sawGround, "landing must report a collision with localID 0 (ground)");
+            Assert.Greater(updates, 2, "updates should keep coming while standing");
+
+            // Lift the avatar off the ground: the next report after the last contact must be empty, then stop.
+            avatar.Flying = true;
+            avatar.Position = new Vector3(128f, 128f, 40f);
+            int updatesBefore = updates;
+            RunFor(600);
+            Assert.IsTrue(sawEmptyAfterGround, "one empty update must follow the end of contact");
+            Assert.LessOrEqual(updates - updatesBefore, 2, "no further updates while nothing is touched");
+
+            avatar.UnSubscribeEvents();
+            Assert.IsFalse(avatar.SubscribedEvents());
+            m_physics.RemoveAvatar(avatar);
+        }
+
         /// <summary>Simulate for about the given wall time; the scene's accumulator needs real time to pass.</summary>
         private void RunFor(int milliseconds)
         {

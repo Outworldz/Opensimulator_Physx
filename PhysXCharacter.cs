@@ -66,6 +66,14 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         private bool m_alwaysRun;
         private bool m_throttleUpdates;
 
+        // Collision event reporting, same scheme as ubOde: contacts accumulate
+        // per step and are sent every m_eventSubscription ms; after the last
+        // contact one empty update tells the presence the collision ended.
+        private int m_eventSubscription;
+        private int m_eventElapsed;
+        private readonly CollisionEventUpdate m_collisionEvents = new CollisionEventUpdate();
+        private bool m_sentEmptyCollisionsEvent;
+
         internal PhysXCharacter(string avName, PhysXScene scene, PhysXApi api, Vector3 position, Vector3 size, bool isFlying)
         {
             Name = avName;
@@ -122,6 +130,43 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             Vector3 newPosition = m_api.GetCharacterPosition(m_controller);
             m_velocity = (newPosition - m_position) / dt;
             m_position = newPosition;
+
+            if (m_eventSubscription > 0)
+            {
+                if (m_collidingGround)
+                {
+                    Vector3 feet = new Vector3(m_position.X, m_position.Y, m_position.Z - m_size.Z * 0.5f);
+                    AddCollisionEvent(0, new ContactPoint(feet, Vector3.UnitZ, 0.01f));
+                }
+                SendCollisions((int)(dt * 1000f));
+            }
+        }
+
+        private void SendCollisions(int stepMs)
+        {
+            if (m_eventElapsed < 50000)
+                m_eventElapsed += stepMs;
+            if (m_eventElapsed < m_eventSubscription)
+                return;
+
+            lock (m_collisionEvents)
+            {
+                int count = m_collisionEvents.Count;
+                if (!m_sentEmptyCollisionsEvent || count > 0)
+                {
+                    base.SendCollisionUpdate(m_collisionEvents);
+                    m_eventElapsed = 0;
+                    if (count == 0)
+                    {
+                        m_sentEmptyCollisionsEvent = true;
+                    }
+                    else
+                    {
+                        m_sentEmptyCollisionsEvent = false;
+                        m_collisionEvents.Clear();
+                    }
+                }
+            }
         }
 
         internal void Release()
@@ -346,9 +391,32 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             }
         }
 
-        public override void SubscribeEvents(int ms) { }
-        public override void UnSubscribeEvents() { }
-        public override bool SubscribedEvents() { return false; }
+        public override void SubscribeEvents(int ms)
+        {
+            m_eventSubscription = ms;
+            m_eventElapsed = 0;
+            m_sentEmptyCollisionsEvent = false;
+            lock (m_collisionEvents)
+                m_collisionEvents.Clear();
+        }
+
+        public override void UnSubscribeEvents()
+        {
+            m_eventSubscription = 0;
+            lock (m_collisionEvents)
+                m_collisionEvents.Clear();
+        }
+
+        public override bool SubscribedEvents()
+        {
+            return m_eventSubscription > 0;
+        }
+
+        public override void AddCollisionEvent(uint collidedWith, ContactPoint contact)
+        {
+            lock (m_collisionEvents)
+                m_collisionEvents.AddCollider(collidedWith, contact);
+        }
 
         #endregion
     }
