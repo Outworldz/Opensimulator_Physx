@@ -496,14 +496,18 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             Assert.AreEqual(21.5f, end.Position.Z, 0.1f, "the far cube rests on the ground too: the bar cannot sag");
             Assert.AreEqual(3f, Vector3.Distance(root.Position, end.Position), 0.05f, "the linkset keeps its shape");
 
-            // Unlink the far cube and lift it: it falls alone while the rest stays put.
-            Vector3 rootRest = root.Position;
+            // Unlink the far cube and drop it clear: it falls alone, and the rest,
+            // no longer held up at the far end, tips onto the ground as one body.
+            // (Dropping it back in place made the result depend on timing.)
             end.delink();
             Assert.AreSame(end, end.ParentActor);
-            end.Position = new Vector3(131f, 128f, 26f);
+            end.Position = new Vector3(131f, 135f, 26f);
             RunFor(3000);
             Assert.AreEqual(21.5f, end.Position.Z, 0.1f, "the delinked cube falls on its own");
-            Assert.AreEqual(rootRest.Z, root.Position.Z, 0.05f, "the remaining linkset is undisturbed");
+            Assert.AreEqual(135f, end.Position.Y, 0.1f, "and lands where it was dropped");
+            Assert.Less(root.Position.Z, 21.5f, "the remaining linkset tips onto the ground");
+            Assert.Greater(root.Position.Z, 21.1f, "without sinking into it");
+            Assert.AreEqual(1.5f, Vector3.Distance(root.Position, bar.Position), 0.05f, "the bar stays attached to the root");
 
             foreach (PhysicsActor p in new[] { bar, end, root })
                 m_physics.RemovePrim(p);
