@@ -120,6 +120,13 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             if (m_shape == IntPtr.Zero)
                 return;
 
+            PhysXApi.ShapeKind shapeKind = m_isVolumeDetect ? PhysXApi.ShapeKind.VolumeDetect
+                : m_isPhantom ? PhysXApi.ShapeKind.Phantom
+                : PhysXApi.ShapeKind.Solid;
+            m_api.SetShapeKind(m_shape, shapeKind);
+            if (shapeKind != PhysXApi.ShapeKind.Solid)
+                kind += " " + shapeKind.ToString().ToLowerInvariant();
+
             if (m_isDynamic)
             {
                 m_actor = m_api.CreateDynamicActor(m_position, m_orientation, m_shape, Mass);
@@ -370,8 +377,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 lock (m_scene.SimLock)
                 {
                     m_isVolumeDetect = value;
-                    if (m_isDynamic != WantsDynamic)
-                        BuildActor();
+                    BuildActor();      // shape flags change as well
                 }
             }
         }
@@ -442,8 +448,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 lock (m_scene.SimLock)
                 {
                     m_isPhantom = value;
-                    if (m_isDynamic != WantsDynamic)
-                        BuildActor();
+                    BuildActor();      // shape flags change as well
                 }
             }
         }

@@ -55,6 +55,16 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
         private PxControllerManager* m_controllerManager;
         private PxControllerFilters m_controllerFilters;
+        private PxFilterData* m_controllerFilterData;   // native memory: PxControllerFilters keeps the pointer
+
+        // Scene query categories in PxFilterData.word0. Character sweeps and
+        // solid-only queries use SolidMask, so phantoms and volume detects
+        // never block an avatar but can still be found by a ray that asks.
+        public const uint QuerySolid = 1;
+        public const uint QueryPhantom = 2;
+        public const uint QueryVolumeDetect = 4;
+
+        public enum ShapeKind { Solid, Phantom, VolumeDetect }
 
         // PhysX height fields are Y-up in local space: local X = row, local Y =
         // height, local Z = column. This +90 degree rotation about X maps local
@@ -138,8 +148,10 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             PxQuat rot = s_heightFieldRotation;
             PxTransform pose = PxTransform_new_5(&pos, &rot);
             m_terrainActor = PxPhysics_createRigidStatic_mut(s_physics, &pose);
-            PxRigidActorExt_createExclusiveShape_1((PxRigidActor*)m_terrainActor, (PxGeometry*)&geom, m_defaultMaterial,
+            PxShape* terrainShape = PxRigidActorExt_createExclusiveShape_1((PxRigidActor*)m_terrainActor, (PxGeometry*)&geom, m_defaultMaterial,
                 PxShapeFlags.SimulationShape | PxShapeFlags.SceneQueryShape);
+            if (terrainShape != null)
+                SetShapeKind((IntPtr)terrainShape, ShapeKind.Solid);
             PxScene_addActor_mut(m_scene, (PxActor*)m_terrainActor, null);
 
             return heightScale;
@@ -228,6 +240,35 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             IntPtr shape = CreateShape((PxGeometry*)&geom);
             PxConvexMesh_release_mut(mesh);
             return shape;
+        }
+
+        /// <summary>
+        /// Make a shape solid, phantom (no contacts, found only by queries that
+        /// ask for phantoms) or a volume-detect trigger. Call before the shape
+        /// is attached to an actor.
+        /// </summary>
+        public void SetShapeKind(IntPtr shape, ShapeKind kind)
+        {
+            PxShape* s = (PxShape*)shape;
+            uint category;
+            switch (kind)
+            {
+                case ShapeKind.Phantom:
+                    PxShape_setFlag_mut(s, PxShapeFlag.SimulationShape, false);
+                    category = QueryPhantom;
+                    break;
+                case ShapeKind.VolumeDetect:
+                    // A shape may not be both a simulation shape and a trigger.
+                    PxShape_setFlag_mut(s, PxShapeFlag.SimulationShape, false);
+                    PxShape_setFlag_mut(s, PxShapeFlag.TriggerShape, true);
+                    category = QueryVolumeDetect;
+                    break;
+                default:
+                    category = QuerySolid;
+                    break;
+            }
+            PxFilterData fd = PxFilterData_new_2(category, 0, 0, 0);
+            PxShape_setQueryFilterData_mut(s, &fd);
         }
 
         public void ReleaseShape(IntPtr shape)
@@ -368,7 +409,9 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             if (m_controllerManager == null)
             {
                 m_controllerManager = phys_PxCreateControllerManager(m_scene, false);
-                m_controllerFilters = PxControllerFilters_new(null, null, null);
+                m_controllerFilterData = (PxFilterData*)System.Runtime.InteropServices.NativeMemory.Alloc((nuint)sizeof(PxFilterData));
+                *m_controllerFilterData = PxFilterData_new_2(QuerySolid, 0, 0, 0);
+                m_controllerFilters = PxControllerFilters_new(m_controllerFilterData, null, null);
             }
 
             PxCapsuleControllerDesc* desc = PxCapsuleControllerDesc_new_alloc();
@@ -472,6 +515,11 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 {
                     PxControllerManager_release_mut(m_controllerManager);
                     m_controllerManager = null;
+                }
+                if (m_controllerFilterData != null)
+                {
+                    System.Runtime.InteropServices.NativeMemory.Free(m_controllerFilterData);
+                    m_controllerFilterData = null;
                 }
                 RemoveTerrain();
                 PxScene_release_mut(m_scene);

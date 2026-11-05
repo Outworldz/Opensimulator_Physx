@@ -322,6 +322,47 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             m_physics.RemovePrim(box);
         }
 
+        [Test]
+        public void AvatarPassesThroughPhantomAndVolumeDetectButNotSolid()
+        {
+            float[] heights = new float[RegionSize * RegionSize];
+            for (int i = 0; i < heights.Length; i++)
+                heights[i] = 21f;
+            m_physics.SetTerrain(heights);
+            Vector3 size = new Vector3(0.45f, 0.6f, 1.8f);
+            Vector3 boxSize = new Vector3(4f, 4f, 2f);
+
+            // Phantom box (isPhantom at creation): the avatar falls through to the terrain.
+            PhysicsActor phantom = m_physics.AddPrimShape("phantom/1", PrimitiveBaseShape.CreateBox(), new Vector3(100f, 128f, 22f),
+                boxSize, Quaternion.Identity, false, true, 0, 3000);
+            PhysicsActor a1 = m_physics.AddAvatar("A1", new Vector3(100f, 128f, 26f), Vector3.Zero, size, false);
+
+            // Volume-detect box (set after creation, as the scene does).
+            PhysicsActor vd = m_physics.AddPrimShape("vd/2", PrimitiveBaseShape.CreateBox(), new Vector3(150f, 128f, 22f),
+                boxSize, Quaternion.Identity, false, false, 0, 3001);
+            vd.SetVolumeDetect(1);
+            PhysicsActor a2 = m_physics.AddAvatar("A2", new Vector3(150f, 128f, 26f), Vector3.Zero, size, false);
+
+            // Solid control.
+            PhysicsActor solid = m_physics.AddPrimShape("solid/3", PrimitiveBaseShape.CreateBox(), new Vector3(200f, 128f, 22f),
+                boxSize, Quaternion.Identity, false, false, 0, 3002);
+            PhysicsActor a3 = m_physics.AddAvatar("A3", new Vector3(200f, 128f, 26f), Vector3.Zero, size, false);
+
+            RunFor(2500);
+            Assert.AreEqual(21f + size.Z / 2f, a1.Position.Z, 0.12f, "phantom must not hold an avatar up");
+            Assert.AreEqual(21f + size.Z / 2f, a2.Position.Z, 0.12f, "volume detect must not hold an avatar up");
+            Assert.AreEqual(23f + size.Z / 2f, a3.Position.Z, 0.12f, "solid box must hold the avatar up");
+
+            // Turning phantom off makes it solid again (the avatar is now inside it; just check no crash and it rebuilds).
+            phantom.Phantom = false;
+            RunFor(200);
+
+            foreach (PhysicsActor a in new[] { a1, a2, a3 })
+                m_physics.RemoveAvatar(a);
+            foreach (PhysicsActor p in new[] { phantom, vd, solid })
+                m_physics.RemovePrim(p);
+        }
+
         /// <summary>Simulate for about the given wall time; the scene's accumulator needs real time to pass.</summary>
         private void RunFor(int milliseconds)
         {
