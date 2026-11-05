@@ -26,6 +26,8 @@
  */
 
 using System;
+using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
 using MagicPhysX;
 using OpenMetaverse;
 using static MagicPhysX.NativeMethods;
@@ -53,6 +55,9 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         private PxHeightField* m_terrainHeightField;
         private PxRigidStatic* m_terrainActor;
 
+        /// <summary>The terrain's actor, reported as localID 0 in contacts.</summary>
+        public IntPtr TerrainActor { get { return (IntPtr)m_terrainActor; } }
+
         private PxControllerManager* m_controllerManager;
         private PxControllerFilters m_controllerFilters;
         private PxFilterData* m_controllerFilterData;   // native memory: PxControllerFilters keeps the pointer
@@ -65,6 +70,101 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         public const uint QueryVolumeDetect = 4;
 
         public enum ShapeKind { Solid, Phantom, VolumeDetect }
+
+        #region Contact and trigger reports
+
+        /// <summary>Contact between two actors during the last fetchResults: actor0, actor1, position, normal, penetration.</summary>
+        public delegate void ContactReport(IntPtr actor0, IntPtr actor1, Vector3 position, Vector3 normal, float depth);
+        /// <summary>A shape entered (true) or left (false) a trigger.</summary>
+        public delegate void TriggerReport(IntPtr triggerActor, IntPtr otherActor, bool entered);
+
+        public ContactReport OnContactReport;
+        public TriggerReport OnTriggerReport;
+
+        private GCHandle m_self;
+        private PxSimulationEventCallback* m_eventCallback;
+
+        private const ushort PairSolveContact = 1;
+        private const ushort PairTouchFound = 4;
+        private const ushort PairTouchPersists = 8;
+        private const ushort PairTouchLost = 16;
+        private const ushort PairContactPoints = 512;
+        // MagicPhysX's PxContactPair declares its shape pointers as two bytes,
+        // so its later fields sit at the wrong offsets. In the real C++ struct
+        // (shapes[2] 0, patches 16, points 24, impulses 32, requiredBufferSize
+        // 40, contactCount 44, patchCount 45, contactStreamSize 46, flags 48)
+        // the PxPairFlags 'events' field is at byte 50; verified live.
+        private const int ContactPairEventsOffset = 50;
+
+        /// <summary>
+        /// Runs on a PhysX thread for every new pair, after the default shader
+        /// has filled pairFlags. Contact pairs also ask for touch reports.
+        /// </summary>
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+        private static PxFilterFlags FilterShader(FilterShaderCallbackInfo* info)
+        {
+            ushort flags = (ushort)*info->pairFlags;
+            if ((flags & PairSolveContact) != 0)
+                *info->pairFlags = (PxPairFlags)(flags | PairTouchFound | PairTouchPersists | PairTouchLost | PairContactPoints);
+            return 0;
+        }
+
+        /// <summary>Runs inside fetchResults on the simulation thread.</summary>
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+        private static void OnContact(void* userData, PxContactPairHeader* header, PxContactPair* pairs, uint nbPairs)
+        {
+            try
+            {
+                if (nbPairs == 0 || userData == null)
+                    return;
+                PhysXApi api = (PhysXApi)GCHandle.FromIntPtr((IntPtr)userData).Target;
+                if (api?.OnContactReport == null)
+                    return;
+
+                ushort events = *(ushort*)((byte*)pairs + ContactPairEventsOffset);
+                if ((events & (PairTouchFound | PairTouchPersists)) == 0)
+                    return;             // touch lost: the empty-update cadence reports the end
+
+                IntPtr actor0 = ((IntPtr*)header)[0];
+                IntPtr actor1 = ((IntPtr*)header)[1];
+                PxContactPairPoint point;
+                uint n = PxContactPair_extractContacts(pairs, &point, 1);
+                Vector3 pos = n > 0 ? new Vector3(point.position.x, point.position.y, point.position.z) : Vector3.Zero;
+                Vector3 normal = n > 0 ? new Vector3(point.normal.x, point.normal.y, point.normal.z) : Vector3.UnitZ;
+                float depth = n > 0 ? -point.separation : 0f;
+                api.OnContactReport(actor0, actor1, pos, normal, depth);
+            }
+            catch
+            {
+                // never let an exception cross into native code
+            }
+        }
+
+        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
+        private static void OnTrigger(void* userData, PxTriggerPair* pairs, uint count)
+        {
+            try
+            {
+                if (userData == null)
+                    return;
+                PhysXApi api = (PhysXApi)GCHandle.FromIntPtr((IntPtr)userData).Target;
+                if (api?.OnTriggerReport == null)
+                    return;
+                for (uint i = 0; i < count; i++)
+                {
+                    PxTriggerPair* p = pairs + i;
+                    bool entered = ((int)p->status & PairTouchFound) != 0;
+                    bool left = ((int)p->status & PairTouchLost) != 0;
+                    if (entered || left)
+                        api.OnTriggerReport((IntPtr)p->triggerActor, (IntPtr)p->otherActor, entered);
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        #endregion
 
         // PhysX height fields are Y-up in local space: local X = row, local Y =
         // height, local Z = column. This +90 degree rotation about X maps local
@@ -92,8 +192,21 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             m_dispatcher = phys_PxDefaultCpuDispatcherCreate(workerThreads, null,
                 PxDefaultCpuDispatcherWaitForWorkMode.WaitForWork, 0);
             desc.cpuDispatcher = (PxCpuDispatcher*)m_dispatcher;
-            desc.filterShader = get_default_simulation_filter_shader();
+            // PhysX's default shader runs first; ours only adds touch reports to contact pairs.
+            enable_custom_filter_shader(&desc, &FilterShader, 1);
             m_scene = PxPhysics_createScene_mut(s_physics, &desc);
+
+            if (m_scene != null)
+            {
+                m_self = GCHandle.Alloc(this);
+                SimulationEventCallbackInfo events = default;
+                events.collision_callback = &OnContact;
+                events.collision_user_data = (void*)GCHandle.ToIntPtr(m_self);
+                events.trigger_callback = &OnTrigger;
+                events.trigger_user_data = (void*)GCHandle.ToIntPtr(m_self);
+                m_eventCallback = create_simulation_event_callbacks(&events);
+                PxScene_setSimulationEventCallback_mut(m_scene, m_eventCallback);
+            }
 
             // static friction, dynamic friction, restitution
             m_defaultMaterial = PxPhysics_createMaterial_mut(s_physics, 0.5f, 0.5f, 0.1f);
@@ -554,6 +667,13 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 PxScene_release_mut(m_scene);
                 m_scene = null;
             }
+            if (m_eventCallback != null)
+            {
+                destroy_simulation_event_callbacks(m_eventCallback);
+                m_eventCallback = null;
+            }
+            if (m_self.IsAllocated)
+                m_self.Free();
             if (m_defaultMaterial != null)
             {
                 PxRefCounted_release_mut((PxRefCounted*)m_defaultMaterial);

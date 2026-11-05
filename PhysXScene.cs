@@ -75,6 +75,56 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             return m_actorPrims.TryGetValue(actor, out PhysXPrim prim) ? prim : null;
         }
 
+        // Bodies currently inside a volume detect (trigger actor, other actor).
+        // PhysX reports only entry and exit; the prim must hear every interval.
+        private readonly HashSet<(IntPtr, IntPtr)> m_triggerPairs = new HashSet<(IntPtr, IntPtr)>();
+
+        /// <summary>From PhysXApi inside fetchResults, under the scene lock.</summary>
+        private void OnContact(IntPtr actor0, IntPtr actor1, Vector3 position, Vector3 normal, float depth)
+        {
+            PhysXPrim prim0 = FindPrim(actor0);
+            PhysXPrim prim1 = FindPrim(actor1);
+            bool ground0 = actor0 == m_api.TerrainActor;
+            bool ground1 = actor1 == m_api.TerrainActor;
+            if ((prim0 == null && !ground0) || (prim1 == null && !ground1))
+                return;                 // an avatar's controller: avatars report their own contacts
+
+            // PhysX's normal points from actor1 towards actor0.
+            if (prim0 != null)
+                prim0.AddCollisionEvent(ground1 ? 0 : prim1.LocalID, new ContactPoint(position, -normal, depth, false));
+            if (prim1 != null)
+                prim1.AddCollisionEvent(ground0 ? 0 : prim0.LocalID, new ContactPoint(position, normal, depth, false));
+        }
+
+        private void OnTrigger(IntPtr triggerActor, IntPtr otherActor, bool entered)
+        {
+            if (entered)
+                m_triggerPairs.Add((triggerActor, otherActor));
+            else
+                m_triggerPairs.Remove((triggerActor, otherActor));
+        }
+
+        private void ReportTriggerPairs()
+        {
+            if (m_triggerPairs.Count == 0)
+                return;
+            List<(IntPtr, IntPtr)> stale = null;
+            foreach ((IntPtr trigger, IntPtr other) in m_triggerPairs)
+            {
+                PhysXPrim vd = FindPrim(trigger);
+                PhysXPrim body = FindPrim(other);
+                if (vd == null || body == null)
+                {
+                    (stale ??= new List<(IntPtr, IntPtr)>()).Add((trigger, other));
+                    continue;
+                }
+                vd.AddVDTCCollisionEvent(body.LocalID, new ContactPoint(body.Position, Vector3.UnitZ, 0f, false));
+            }
+            if (stale != null)
+                foreach ((IntPtr, IntPtr) pair in stale)
+                    m_triggerPairs.Remove(pair);
+        }
+
         internal void SetPrimSubscribed(PhysXPrim prim, bool subscribed)
         {
             if (subscribed)
@@ -153,6 +203,9 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 m_api = null;
                 return;
             }
+
+            m_api.OnContactReport = OnContact;
+            m_api.OnTriggerReport = OnTrigger;
 
             m_frameWorkScene.RegisterModuleInterface<PhysicsScene>(this);
             m_lastFrame = Util.GetTimeStamp();
@@ -291,6 +344,9 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                     foreach (PhysXPrim prim in m_activePrims)
                         prim.UpdateFromBody(steps * m_fixedStep);
                 }
+
+                if (steps > 0)
+                    ReportTriggerPairs();
 
                 if (steps > 0 && m_subscribedPrims.Count > 0)
                 {

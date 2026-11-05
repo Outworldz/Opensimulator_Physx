@@ -415,6 +415,50 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             m_physics.RemovePrim(vd);
         }
 
+        [Test]
+        public void FallingPrimsReportGroundEachOtherAndVolumeDetect()
+        {
+            float[] heights = new float[RegionSize * RegionSize];
+            for (int i = 0; i < heights.Length; i++)
+                heights[i] = 21f;
+            m_physics.SetTerrain(heights);
+
+            // Box 5000 falls onto the terrain; box 5001 falls onto box 5000.
+            PhysicsActor lower = m_physics.AddPrimShape("lower/1", PrimitiveBaseShape.CreateBox(), new Vector3(128f, 128f, 24f),
+                new Vector3(1f, 1f, 1f), Quaternion.Identity, true, false, 0, 5000);
+            PhysicsActor upper = m_physics.AddPrimShape("upper/2", PrimitiveBaseShape.CreateBox(), new Vector3(128f, 128f, 27f),
+                new Vector3(1f, 1f, 1f), Quaternion.Identity, true, false, 0, 5001);
+            // Box 5002 falls through volume detect 5003.
+            PhysicsActor vd = m_physics.AddPrimShape("vd/3", PrimitiveBaseShape.CreateBox(), new Vector3(60f, 60f, 22f),
+                new Vector3(3f, 3f, 2f), Quaternion.Identity, false, false, 0, 5003);
+            vd.SetVolumeDetect(1);
+            PhysicsActor faller = m_physics.AddPrimShape("faller/4", PrimitiveBaseShape.CreateBox(), new Vector3(60f, 60f, 30f),
+                new Vector3(0.5f, 0.5f, 0.5f), Quaternion.Identity, true, false, 0, 5002);
+
+            bool lowerSawGround = false, lowerSawUpper = false, upperSawLower = false, vdSawFaller = false;
+            lower.OnCollisionUpdate += e =>
+            {
+                var l = ((CollisionEventUpdate)e).m_objCollisionList;
+                lowerSawGround |= l.ContainsKey(0);
+                lowerSawUpper |= l.ContainsKey(5001);
+            };
+            upper.OnCollisionUpdate += e => upperSawLower |= ((CollisionEventUpdate)e).m_objCollisionList.ContainsKey(5000);
+            vd.OnCollisionUpdate += e => vdSawFaller |= ((CollisionEventUpdate)e).m_objCollisionList.ContainsKey(5002);
+            lower.SubscribeEvents(50);
+            upper.SubscribeEvents(50);
+            vd.SubscribeEvents(50);
+
+            RunFor(4000);
+            Assert.IsTrue(lowerSawGround, "a prim landing on terrain reports localID 0");
+            Assert.IsTrue(lowerSawUpper, "the lower box reports the box that landed on it");
+            Assert.IsTrue(upperSawLower, "the upper box reports the box it landed on");
+            Assert.IsTrue(vdSawFaller, "a volume detect reports a physical prim passing through");
+            Assert.Less(faller.Position.Z, 21.5f, "the faller passes through the volume detect to the ground");
+
+            foreach (PhysicsActor p in new[] { lower, upper, vd, faller })
+                m_physics.RemovePrim(p);
+        }
+
         /// <summary>Simulate for about the given wall time; the scene's accumulator needs real time to pass.</summary>
         private void RunFor(int milliseconds)
         {
