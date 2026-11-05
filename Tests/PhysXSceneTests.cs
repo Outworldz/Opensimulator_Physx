@@ -459,6 +459,50 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
                 m_physics.RemovePrim(p);
         }
 
+        [Test]
+        public void PhysicalLinksetFallsAsOneBodyAndDelinkSplitsIt()
+        {
+            float[] heights = new float[RegionSize * RegionSize];
+            for (int i = 0; i < heights.Length; i++)
+                heights[i] = 21f;
+            m_physics.SetTerrain(heights);
+
+            // A dumbbell: root and child 1 m cubes 3 m apart, linked by a long thin bar, all physical.
+            PhysicsActor root = m_physics.AddPrimShape("root/1", PrimitiveBaseShape.CreateBox(), new Vector3(128f, 128f, 30f),
+                new Vector3(1f, 1f, 1f), Quaternion.Identity, true, false, 0, 6000);
+            PhysicsActor bar = m_physics.AddPrimShape("bar/2", PrimitiveBaseShape.CreateBox(), new Vector3(129.5f, 128f, 30f),
+                new Vector3(2f, 0.2f, 0.2f), Quaternion.Identity, true, false, 0, 6001);
+            PhysicsActor end = m_physics.AddPrimShape("end/3", PrimitiveBaseShape.CreateBox(), new Vector3(131f, 128f, 30f),
+                new Vector3(1f, 1f, 1f), Quaternion.Identity, true, false, 0, 6002);
+            bar.link(root);
+            end.link(root);
+            Assert.AreSame(root, bar.ParentActor);
+            Assert.AreSame(root, end.ParentActor);
+
+            int rootUpdates = 0, childUpdates = 0;
+            root.OnRequestTerseUpdate += () => rootUpdates++;
+            end.OnRequestTerseUpdate += () => childUpdates++;
+
+            RunFor(4000);
+            Assert.Greater(rootUpdates, 3, "the root reports the linkset's motion");
+            Assert.AreEqual(0, childUpdates, "children never report on their own");
+            Assert.AreEqual(21.5f, root.Position.Z, 0.1f, "the root cube rests on the ground");
+            Assert.AreEqual(21.5f, end.Position.Z, 0.1f, "the far cube rests on the ground too: the bar cannot sag");
+            Assert.AreEqual(3f, Vector3.Distance(root.Position, end.Position), 0.05f, "the linkset keeps its shape");
+
+            // Unlink the far cube and lift it: it falls alone while the rest stays put.
+            Vector3 rootRest = root.Position;
+            end.delink();
+            Assert.AreSame(end, end.ParentActor);
+            end.Position = new Vector3(131f, 128f, 26f);
+            RunFor(3000);
+            Assert.AreEqual(21.5f, end.Position.Z, 0.1f, "the delinked cube falls on its own");
+            Assert.AreEqual(rootRest.Z, root.Position.Z, 0.05f, "the remaining linkset is undisturbed");
+
+            foreach (PhysicsActor p in new[] { bar, end, root })
+                m_physics.RemovePrim(p);
+        }
+
         /// <summary>Simulate for about the given wall time; the scene's accumulator needs real time to pass.</summary>
         private void RunFor(int milliseconds)
         {

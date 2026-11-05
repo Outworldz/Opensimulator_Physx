@@ -437,7 +437,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             PxRigidStatic* actor = PxPhysics_createRigidStatic_mut(s_physics, &pose);
             if (actor == null)
                 return IntPtr.Zero;
-            PxRigidActor_attachShape_mut((PxRigidActor*)actor, (PxShape*)shape);
+            AttachShape((IntPtr)actor, shape, Vector3.Zero, Quaternion.Identity);
             PxScene_addActor_mut(m_scene, (PxActor*)actor, null);
             return (IntPtr)actor;
         }
@@ -452,7 +452,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             PxRigidDynamic* actor = PxPhysics_createRigidDynamic_mut(s_physics, &pose);
             if (actor == null)
                 return IntPtr.Zero;
-            PxRigidActor_attachShape_mut((PxRigidActor*)actor, (PxShape*)shape);
+            AttachShape((IntPtr)actor, shape, Vector3.Zero, Quaternion.Identity);
             PxRigidBodyExt_setMassAndUpdateInertia_1((PxRigidBody*)actor, mass, null, false);
             PxRigidBody_setMaxDepenetrationVelocity_mut((PxRigidBody*)actor, 5f);
             PxScene_addActor_mut(m_scene, (PxActor*)actor, null);
@@ -520,12 +520,23 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             PxRigidBodyExt_setMassAndUpdateInertia_1((PxRigidBody*)body, mass, null, false);
         }
 
-        public void ReplaceActorShape(IntPtr actor, IntPtr oldShape, IntPtr newShape)
+        /// <summary>
+        /// Attach a freshly created shape at a local pose and hand its creation
+        /// reference to the actor, so releasing the actor frees the shape. The
+        /// shape pointer stays valid while it is attached.
+        /// </summary>
+        public void AttachShape(IntPtr actor, IntPtr shape, Vector3 localPosition, Quaternion localRotation)
         {
-            if (oldShape != IntPtr.Zero)
-                PxRigidActor_detachShape_mut((PxRigidActor*)actor, (PxShape*)oldShape, true);
-            if (newShape != IntPtr.Zero)
-                PxRigidActor_attachShape_mut((PxRigidActor*)actor, (PxShape*)newShape);
+            if (localPosition != Vector3.Zero || localRotation != Quaternion.Identity)
+                SetShapeLocalPose(shape, localPosition, localRotation);
+            PxRigidActor_attachShape_mut((PxRigidActor*)actor, (PxShape*)shape);
+            PxShape_release_mut((PxShape*)shape);
+        }
+
+        public void SetShapeLocalPose(IntPtr shape, Vector3 localPosition, Quaternion localRotation)
+        {
+            PxTransform pose = ToTransform(localPosition, localRotation);
+            PxShape_setLocalPose_mut((PxShape*)shape, &pose);
         }
 
         /// <summary>Remove the actor from the scene and release it and its exclusive shapes.</summary>

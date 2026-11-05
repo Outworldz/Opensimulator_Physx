@@ -429,7 +429,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                         character.Release();
                     m_characters.Clear();
                     foreach (PhysXPrim prim in m_prims)
-                        prim.Release();
+                        prim.Release(false);
                     m_prims.Clear();
                     m_subscribedPrims.Clear();
 

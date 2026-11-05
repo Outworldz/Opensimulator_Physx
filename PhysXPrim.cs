@@ -26,6 +26,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Reflection;
 using log4net;
 using OpenMetaverse;
@@ -57,6 +58,14 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         private IntPtr m_actor;
         private IntPtr m_shape;
         private bool m_isDynamic;
+
+        // Linksets (physical only; OpenSim links nothing else). A child owns no
+        // actor: its shape rides on the root's actor at a local pose, as in
+        // the InWorldz compound-actor design.
+        private PhysXPrim m_parent;
+        private readonly List<PhysXPrim> m_children = new List<PhysXPrim>();
+        private Vector3 m_localPos;
+        private Quaternion m_localRot = Quaternion.Identity;
 
         private Vector3 m_velocity;
         private Vector3 m_rotationalVelocity;
@@ -118,7 +127,13 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         /// </summary>
         private void BuildActor()
         {
-            Release();
+            if (m_parent != null)
+            {
+                m_parent.BuildActor();
+                return;
+            }
+
+            ReleaseActor();
 
             m_isDynamic = WantsDynamic;
             bool convex = m_isDynamic || m_shapeType == 2;
@@ -155,8 +170,54 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 m_zeroFlag = true;
             }
             if (m_actor != IntPtr.Zero)
+            {
                 m_scene.RegisterActor(m_actor, this);
-            m_log.DebugFormat("[PHYSX] {0}: {1} {2} {3}", Name, m_isDynamic ? "dynamic" : "static", kind, m_size);
+                foreach (PhysXPrim child in m_children)
+                    child.AttachTo(this, convex, shapeKind);
+                if (m_isDynamic && m_children.Count > 0)
+                    m_api.SetBodyMass(m_actor, TotalMass);
+            }
+            m_log.DebugFormat("[PHYSX] {0}: {1} {2} {3}{4}", Name, m_isDynamic ? "dynamic" : "static", kind, m_size,
+                m_children.Count > 0 ? " + " + m_children.Count + " linked" : "");
+        }
+
+        /// <summary>Build this child's shape onto the root's actor. Called under the scene lock.</summary>
+        private void AttachTo(PhysXPrim root, bool convex, PhysXApi.ShapeKind kind)
+        {
+            m_shape = PhysXShapes.Build(m_api, m_scene.Mesher, Name, m_pbs, m_size, convex || m_shapeType == 2, out _);
+            if (m_shape == IntPtr.Zero)
+                return;
+            m_api.SetShapeKind(m_shape, kind);
+            m_api.AttachShape(root.m_actor, m_shape, m_localPos, m_localRot);
+        }
+
+        private float TotalMass
+        {
+            get
+            {
+                float mass = Mass;
+                foreach (PhysXPrim child in m_children)
+                    mass += child.Mass;
+                return mass;
+            }
+        }
+
+        /// <summary>Record this prim's pose relative to its root from a world pose.</summary>
+        private void SetLocalPoseFromWorld(Vector3 worldPos, Quaternion worldRot)
+        {
+            Quaternion inverse = Quaternion.Inverse(m_parent.m_orientation);
+            m_localPos = (worldPos - m_parent.m_position) * inverse;
+            m_localRot = inverse * worldRot;
+        }
+
+        private Vector3 WorldPosition
+        {
+            get { return m_parent == null ? m_position : m_parent.m_position + m_localPos * m_parent.m_orientation; }
+        }
+
+        private Quaternion WorldRotation
+        {
+            get { return m_parent == null ? m_orientation : m_parent.m_orientation * m_localRot; }
         }
 
         /// <summary>
@@ -230,23 +291,60 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             base.RequestPhysicsterseUpdate();
         }
 
-        internal void Release()
+        /// <summary>Drop this prim's own actor and every shape attached to it. Called under the scene lock.</summary>
+        private void ReleaseActor()
         {
             if (m_isDynamic)
                 m_scene.SetPrimActive(this, false);
             if (m_actor != IntPtr.Zero)
             {
                 m_scene.UnregisterActor(m_actor);
-                m_api.RemoveActor(m_actor);     // releases exclusive shapes with the actor
+                m_api.RemoveActor(m_actor);     // releases the shapes attached to it, children's too
                 m_actor = IntPtr.Zero;
                 m_shape = IntPtr.Zero;
+                foreach (PhysXPrim child in m_children)
+                    child.m_shape = IntPtr.Zero;
             }
-            else if (m_shape != IntPtr.Zero)
+            else if (m_shape != IntPtr.Zero && m_parent == null)
             {
-                m_api.ReleaseShape(m_shape);
+                m_api.ReleaseShape(m_shape);    // built but never attached
                 m_shape = IntPtr.Zero;
             }
             m_isDynamic = false;
+        }
+
+        /// <summary>
+        /// The prim leaves the scene. A child leaves its root's compound; a
+        /// root's children become standalone, unless the whole scene is going
+        /// (rebuild false). Called under the scene lock.
+        /// </summary>
+        internal void Release(bool rebuild = true)
+        {
+            if (m_parent != null)
+            {
+                PhysXPrim root = m_parent;
+                root.m_children.Remove(this);
+                m_parent = null;
+                m_shape = IntPtr.Zero;          // owned by the root's actor
+                if (rebuild)
+                    root.BuildActor();
+                return;
+            }
+
+            List<PhysXPrim> orphans = new List<PhysXPrim>(m_children);
+            foreach (PhysXPrim child in orphans)
+            {
+                child.m_position = child.WorldPosition;
+                child.m_orientation = child.WorldRotation;
+            }
+            ReleaseActor();
+            m_children.Clear();
+            foreach (PhysXPrim child in orphans)
+            {
+                child.m_parent = null;
+                if (rebuild)
+                    child.BuildActor();
+            }
         }
 
         #region PhysicsActor
@@ -297,26 +395,84 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 lock (m_scene.SimLock)
                 {
                     m_selected = value;
-                    if (m_isDynamic != WantsDynamic)
+                    if (m_parent == null && m_isDynamic != WantsDynamic)
                         BuildActor();
                 }
             }
         }
 
         public override void CrossingFailure() { }
-        public override void link(PhysicsActor obj) { }
-        public override void delink() { }
+        public override void link(PhysicsActor obj)
+        {
+            if (obj is not PhysXPrim root || root == this)
+                return;
+            lock (m_scene.SimLock)
+            {
+                if (root.m_parent != null)
+                    root = root.m_parent;
+                if (m_parent == root)
+                    return;
+                if (m_parent != null)
+                    DelinkLocked();
+                foreach (PhysXPrim child in new List<PhysXPrim>(m_children))
+                    child.DelinkLocked();
+
+                ReleaseActor();
+                m_velocity = Vector3.Zero;
+                m_rotationalVelocity = Vector3.Zero;
+                m_zeroFlag = true;
+
+                m_parent = root;
+                SetLocalPoseFromWorld(m_position, m_orientation);
+                root.m_children.Add(this);
+                root.BuildActor();
+            }
+        }
+
+        public override void delink()
+        {
+            lock (m_scene.SimLock)
+                DelinkLocked();
+        }
+
+        private void DelinkLocked()
+        {
+            if (m_parent == null)
+                return;
+            PhysXPrim root = m_parent;
+            m_position = WorldPosition;
+            m_orientation = WorldRotation;
+            root.m_children.Remove(this);
+            m_parent = null;
+            m_shape = IntPtr.Zero;              // released with the root's old actor
+            root.BuildActor();
+            BuildActor();
+        }
+
+        public override PhysicsActor ParentActor
+        {
+            get { return m_parent ?? (PhysicsActor)this; }
+        }
         public override void LockAngularMotion(byte axislocks) { }
 
         public override Vector3 Position
         {
-            get { return m_position; }
+            get { return WorldPosition; }
             set
             {
                 if (!value.IsFinite())
                     return;
                 lock (m_scene.SimLock)
                 {
+                    if (m_parent != null)
+                    {
+                        // Editing a linked part moves its shape on the root's actor.
+                        SetLocalPoseFromWorld(value, WorldRotation);
+                        m_position = value;
+                        if (m_shape != IntPtr.Zero)
+                            m_api.SetShapeLocalPose(m_shape, m_localPos, m_localRot);
+                        return;
+                    }
                     m_position = value;
                     if (m_actor != IntPtr.Zero)
                     {
@@ -335,13 +491,21 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
         public override Quaternion Orientation
         {
-            get { return m_orientation; }
+            get { return WorldRotation; }
             set
             {
                 if (!IsFinite(value))
                     return;
                 lock (m_scene.SimLock)
                 {
+                    if (m_parent != null)
+                    {
+                        SetLocalPoseFromWorld(WorldPosition, value);
+                        m_orientation = value;
+                        if (m_shape != IntPtr.Zero)
+                            m_api.SetShapeLocalPose(m_shape, m_localPos, m_localRot);
+                        return;
+                    }
                     m_orientation = value;
                     if (m_actor != IntPtr.Zero)
                         m_api.SetActorPose(m_actor, m_position, m_orientation);
@@ -386,7 +550,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 lock (m_scene.SimLock)
                 {
                     m_isVolumeDetect = value;
-                    BuildActor();      // shape flags change as well
+                    if (m_parent == null)
+                        BuildActor();      // shape flags change as well
                 }
             }
         }
@@ -441,7 +606,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 lock (m_scene.SimLock)
                 {
                     m_isPhysical = value;
-                    if (m_isDynamic != WantsDynamic)
+                    if (m_parent == null && m_isDynamic != WantsDynamic)
                         BuildActor();
                 }
             }
@@ -457,7 +622,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 lock (m_scene.SimLock)
                 {
                     m_isPhantom = value;
-                    BuildActor();      // shape flags change as well
+                    if (m_parent == null)
+                        BuildActor();      // shape flags change as well
                 }
             }
         }
