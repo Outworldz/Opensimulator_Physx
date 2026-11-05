@@ -610,6 +610,48 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             m_physics.RemovePrim(hover);
         }
 
+        [Test]
+        public void CarVehicleDrivesForwardAndStaysUpright()
+        {
+            float[] heights = new float[RegionSize * RegionSize];
+            for (int i = 0; i < heights.Length; i++)
+                heights[i] = 21f;
+            m_physics.SetTerrain(heights);
+
+            PhysicsActor car = m_physics.AddPrimShape("car/1", PrimitiveBaseShape.CreateBox(), new Vector3(60f, 128f, 21.6f),
+                new Vector3(3f, 1.5f, 1f), Quaternion.Identity, true, false, 0, 9000);
+            RunFor(1000);                               // settle on the ground
+            Vector3 start = car.Position;
+
+            car.VehicleType = (int)Vehicle.TYPE_CAR;
+            Assert.AreEqual((int)Vehicle.TYPE_CAR, car.VehicleType);
+
+            // A script drives by refreshing the motor; do it every half second as a car script would.
+            float maxTilt = 0f;
+            for (int i = 0; i < 8; i++)
+            {
+                car.VehicleVectorParam((int)Vehicle.LINEAR_MOTOR_DIRECTION, new Vector3(10f, 0f, 0f));
+                for (int j = 0; j < 25; j++)
+                {
+                    Thread.Sleep(20);
+                    m_physics.Simulate(0.02f);
+                    Quaternion q = car.Orientation;
+                    maxTilt = Math.Max(maxTilt, Math.Abs(q.X) + Math.Abs(q.Y));
+                }
+            }
+
+            Vector3 end = car.Position;
+            Assert.Greater(end.X - start.X, 8f, "the linear motor drives the car forward along its own X axis");
+            Assert.Less(Math.Abs(end.Y - start.Y), 1.5f, "the car does not slide sideways");
+            Assert.AreEqual(start.Z, end.Z, 0.3f, "the car stays on the ground");
+            Assert.Less(maxTilt, 0.15f, "vertical attraction keeps the car upright");
+
+            // Back to an ordinary physical prim: the motor stops, the body coasts to rest.
+            car.VehicleType = (int)Vehicle.TYPE_NONE;
+            Assert.AreEqual(0, car.VehicleType);
+            m_physics.RemovePrim(car);
+        }
+
         /// <summary>Simulate for about the given wall time; the scene's accumulator needs real time to pass.</summary>
         private void RunFor(int milliseconds)
         {

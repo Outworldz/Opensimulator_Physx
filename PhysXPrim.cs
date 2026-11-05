@@ -106,6 +106,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         private bool m_useHoverPID;
         private PIDHoverType m_hoverType;
 
+        private PhysXDynamics m_vehicle;
+
         // OpenSim material numbers to friction and restitution, ubOde's table.
         private static readonly float[,] s_materialTable =
         {
@@ -263,7 +265,9 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
             float mass = TotalMass;
             Vector3 force = m_constantForce;
-            if (!ApplyMotionControl(dt, gravity, mass, ref force))
+            if (m_vehicle != null && m_vehicle.Type != Vehicle.TYPE_NONE)
+                m_vehicle.Step();      // handles gravity and buoyancy itself
+            else if (!ApplyMotionControl(dt, gravity, mass, ref force))
             {
                 float factor = (1f - m_buoyancy) * m_gravModifier;
                 if (factor != 1f)
@@ -361,6 +365,39 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             if (m_isDynamic && m_actor != IntPtr.Zero)
                 m_api.WakeBody(m_actor);
         }
+
+        #region Vehicle body access, for PhysXDynamics (called under the scene lock)
+
+        internal float VehicleMass { get { return TotalMass; } }
+
+        internal void GetVehicleState(out Vector3 position, out Quaternion rotation, out Vector3 linear, out Vector3 angular)
+        {
+            m_api.GetActorPose(m_actor, out position, out rotation);
+            m_api.GetBodyVelocities(m_actor, out linear, out angular);
+        }
+
+        internal void AddVehicleAcceleration(Vector3 acceleration)
+        {
+            m_api.AddBodyAcceleration(m_actor, acceleration);
+        }
+
+        internal void AddVehicleAngularAcceleration(Vector3 acceleration)
+        {
+            m_api.AddBodyAngularAcceleration(m_actor, acceleration);
+        }
+
+        internal void AddVehicleForceAtLocalPos(Vector3 force, Vector3 localPos)
+        {
+            m_api.AddBodyForceAtLocalPos(m_actor, force, localPos);
+        }
+
+        internal void WakeForVehicle()
+        {
+            if (!m_selected)
+                WakeIfDynamic();
+        }
+
+        #endregion
 
         /// <summary>
         /// After a simulation step: read the body back and tell the scene
@@ -706,14 +743,77 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
         public override int VehicleType
         {
-            get { return m_vehicleType; }
-            set { m_vehicleType = value; }
+            get { return m_vehicle == null ? 0 : (int)m_vehicle.Type; }
+            set
+            {
+                lock (m_scene.SimLock)
+                {
+                    m_vehicleType = value;
+                    if (value == (int)Vehicle.TYPE_NONE)
+                    {
+                        m_vehicle = null;
+                        return;
+                    }
+                    m_vehicle ??= new PhysXDynamics(this, m_scene);
+                    m_vehicle.ProcessTypeChange((Vehicle)value);
+                    WakeIfDynamic();
+                }
+            }
         }
 
-        public override void VehicleFloatParam(int param, float value) { }
-        public override void VehicleVectorParam(int param, Vector3 value) { }
-        public override void VehicleRotationParam(int param, Quaternion rotation) { }
-        public override void VehicleFlags(int param, bool remove) { }
+        public override void VehicleFloatParam(int param, float value)
+        {
+            lock (m_scene.SimLock)
+            {
+                if (m_vehicle == null)
+                    return;
+                m_vehicle.ProcessFloatVehicleParam((Vehicle)param, value);
+                WakeIfDynamic();
+            }
+        }
+
+        public override void VehicleVectorParam(int param, Vector3 value)
+        {
+            lock (m_scene.SimLock)
+            {
+                if (m_vehicle == null)
+                    return;
+                m_vehicle.ProcessVectorVehicleParam((Vehicle)param, value);
+                WakeIfDynamic();
+            }
+        }
+
+        public override void VehicleRotationParam(int param, Quaternion rotation)
+        {
+            lock (m_scene.SimLock)
+            {
+                if (m_vehicle == null)
+                    return;
+                m_vehicle.ProcessRotationVehicleParam((Vehicle)param, rotation);
+                WakeIfDynamic();
+            }
+        }
+
+        public override void VehicleFlags(int param, bool remove)
+        {
+            lock (m_scene.SimLock)
+            {
+                if (m_vehicle == null)
+                    return;
+                m_vehicle.ProcessVehicleFlags(param, remove);
+                WakeIfDynamic();
+            }
+        }
+
+        public override void SetVehicle(object vdata)
+        {
+            lock (m_scene.SimLock)
+            {
+                m_vehicle ??= new PhysXDynamics(this, m_scene);
+                m_vehicle.DoSetVehicle((VehicleData)vdata);
+                WakeIfDynamic();
+            }
+        }
 
         public override void SetVolumeDetect(int param)
         {
@@ -933,6 +1033,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 lock (m_scene.SimLock)
                 {
                     m_gravModifier = value;
+                    if (m_vehicle != null)
+                        m_vehicle.GravMod = value;
                     if (m_isDynamic && m_actor != IntPtr.Zero)
                         m_api.WakeBody(m_actor);
                 }

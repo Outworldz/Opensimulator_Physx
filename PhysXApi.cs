@@ -551,6 +551,28 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             PxRigidBody_addTorque_mut((PxRigidBody*)body, &t, impulse ? PxForceMode.Impulse : PxForceMode.Force, true);
         }
 
+        /// <summary>A mass-free linear acceleration (m/s^2) for this step.</summary>
+        public void AddBodyAcceleration(IntPtr body, Vector3 acceleration)
+        {
+            PxVec3 a = PxVec3_new_3(acceleration.X, acceleration.Y, acceleration.Z);
+            PxRigidBody_addForce_mut((PxRigidBody*)body, &a, PxForceMode.Acceleration, true);
+        }
+
+        /// <summary>An inertia-free angular acceleration (rad/s^2, world frame) for this step.</summary>
+        public void AddBodyAngularAcceleration(IntPtr body, Vector3 acceleration)
+        {
+            PxVec3 a = PxVec3_new_3(acceleration.X, acceleration.Y, acceleration.Z);
+            PxRigidBody_addTorque_mut((PxRigidBody*)body, &a, PxForceMode.Acceleration, true);
+        }
+
+        /// <summary>A world-frame force (N) applied at a point given in the body's frame.</summary>
+        public void AddBodyForceAtLocalPos(IntPtr body, Vector3 force, Vector3 localPos)
+        {
+            PxVec3 f = PxVec3_new_3(force.X, force.Y, force.Z);
+            PxVec3 p = PxVec3_new_3(localPos.X, localPos.Y, localPos.Z);
+            PxRigidBodyExt_addForceAtLocalPos((PxRigidBody*)body, &f, &p, PxForceMode.Force, true);
+        }
+
         public void SetBodyMass(IntPtr body, float mass)
         {
             PxRigidBodyExt_setMassAndUpdateInertia_1((PxRigidBody*)body, mass, null, false);
