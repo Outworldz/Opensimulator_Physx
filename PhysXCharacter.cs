@@ -44,6 +44,11 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         private const float SlopeLimit = 0.707f;      // cos 45 degrees
         private const float TerminalVelocity = -50f;
 
+        // The animator calls AvatarJump(9.4f); ubOde turns that into a mass-free
+        // force that gives roughly a one metre hop. This scale gives the same
+        // 4.7 m/s take-off speed directly.
+        private const float JumpVelocityScale = 0.5f;
+
         private const byte CollisionDown = 4;         // PxControllerCollisionFlags
 
         private readonly PhysXScene m_scene;
@@ -89,11 +94,19 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             if (m_controller == IntPtr.Zero)
                 return;
 
-            if (m_collidingGround && m_targetVelocity.Z <= 0f)
-                m_verticalVelocity = 0f;
-            m_verticalVelocity += gravity * dt;
-            if (m_verticalVelocity < TerminalVelocity)
-                m_verticalVelocity = TerminalVelocity;
+            if (m_flying)
+            {
+                // The viewer drives up and down; no gravity while flying.
+                m_verticalVelocity = m_targetVelocity.Z;
+            }
+            else
+            {
+                if (m_collidingGround && m_verticalVelocity < 0f)
+                    m_verticalVelocity = 0f;
+                m_verticalVelocity += gravity * dt;
+                if (m_verticalVelocity < TerminalVelocity)
+                    m_verticalVelocity = TerminalVelocity;
+            }
 
             Vector3 displacement = new Vector3(
                 m_targetVelocity.X * dt,
@@ -231,7 +244,12 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         public override bool Flying
         {
             get { return m_flying; }
-            set { m_flying = value; }
+            set
+            {
+                if (value && !m_flying)
+                    m_verticalVelocity = 0f;      // stop a fall when flight starts
+                m_flying = value;
+            }
         }
 
         public override bool SetAlwaysRun
@@ -308,9 +326,25 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         public override float APIDDamping { set { } }
 
         public override void AddForce(Vector3 force, bool pushforce) { }
-        public override void AvatarJump(float forceZ) { }
+
+        public override void AvatarJump(float forceZ)
+        {
+            if (!m_flying && m_collidingGround && forceZ > 0f)
+                m_verticalVelocity = forceZ * JumpVelocityScale;
+        }
+
         public override void AddAngularForce(Vector3 force, bool pushforce) { }
-        public override void SetMomentum(Vector3 momentum) { }
+
+        public override void SetMomentum(Vector3 momentum)
+        {
+            // Velocity carried in from a teleport or crossing; X/Y are
+            // re-asserted by the scene presence's TargetVelocity next frame.
+            if (momentum.IsFinite())
+            {
+                m_velocity = momentum;
+                m_verticalVelocity = momentum.Z;
+            }
+        }
 
         public override void SubscribeEvents(int ms) { }
         public override void UnSubscribeEvents() { }

@@ -146,5 +146,69 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
 
             m_physics.RemoveAvatar(avatar);
         }
+
+        [Test]
+        public void FlyingAvatarHoversThenFallsWhenFlightEnds()
+        {
+            float[] heights = new float[RegionSize * RegionSize];
+            for (int i = 0; i < heights.Length; i++)
+                heights[i] = 21f;
+            m_physics.SetTerrain(heights);
+
+            Vector3 size = new Vector3(0.45f, 0.6f, 1.8f);
+            PhysicsActor avatar = m_physics.AddAvatar("Flyer", new Vector3(128f, 128f, 30f), Vector3.Zero, size, true);
+
+            RunFor(1000);
+            Assert.AreEqual(30f, avatar.Position.Z, 0.05f, "a flying avatar with no input must hold its height");
+            Assert.IsFalse(avatar.CollidingGround);
+
+            avatar.Flying = false;
+            RunFor(2500);
+            Assert.IsTrue(avatar.CollidingGround, "after flight ends the avatar must land");
+            Assert.AreEqual(21f + size.Z / 2f, avatar.Position.Z, 0.1f);
+
+            m_physics.RemoveAvatar(avatar);
+        }
+
+        [Test]
+        public void StandingAvatarJumpsAboutOneMetre()
+        {
+            float[] heights = new float[RegionSize * RegionSize];
+            for (int i = 0; i < heights.Length; i++)
+                heights[i] = 21f;
+            m_physics.SetTerrain(heights);
+
+            Vector3 size = new Vector3(0.45f, 0.6f, 1.8f);
+            PhysicsActor avatar = m_physics.AddAvatar("Jumper", new Vector3(128f, 128f, 22f), Vector3.Zero, size, false);
+            RunFor(1000);
+            float standingZ = avatar.Position.Z;
+            Assert.IsTrue(avatar.CollidingGround);
+
+            avatar.AvatarJump(9.4f);      // the figure ScenePresenceAnimator sends
+            float peak = standingZ;
+            for (int i = 0; i < 60; i++)
+            {
+                Thread.Sleep(20);
+                m_physics.Simulate(0.02f);
+                peak = Math.Max(peak, avatar.Position.Z);
+            }
+
+            Assert.Greater(peak - standingZ, 0.6f, "jump must leave the ground");
+            Assert.Less(peak - standingZ, 1.6f, "jump must stay a hop, not a leap");
+            Assert.IsTrue(avatar.CollidingGround, "avatar must be back on the ground");
+            Assert.AreEqual(standingZ, avatar.Position.Z, 0.1f);
+
+            m_physics.RemoveAvatar(avatar);
+        }
+
+        /// <summary>Simulate for about the given wall time; the scene's accumulator needs real time to pass.</summary>
+        private void RunFor(int milliseconds)
+        {
+            for (int elapsed = 0; elapsed < milliseconds; elapsed += 20)
+            {
+                Thread.Sleep(20);
+                m_physics.Simulate(0.02f);
+            }
+        }
     }
 }
