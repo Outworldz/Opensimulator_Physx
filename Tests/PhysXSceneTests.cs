@@ -573,6 +573,43 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             m_physics.RemovePrim(stone);
         }
 
+        [Test]
+        public void MoveToTargetAndHoverHoldTheirTargets()
+        {
+            float[] heights = new float[RegionSize * RegionSize];
+            for (int i = 0; i < heights.Length; i++)
+                heights[i] = 21f;
+            m_physics.SetTerrain(heights);
+            Vector3 one = new Vector3(1f, 1f, 1f);
+
+            PhysicsActor mover = m_physics.AddPrimShape("mover/1", PrimitiveBaseShape.CreateBox(), new Vector3(100f, 100f, 30f),
+                one, Quaternion.Identity, true, false, 0, 8000);
+            Vector3 target = new Vector3(104f, 102f, 34f);
+            mover.PIDTarget = target;
+            mover.PIDTau = 0.4f;
+            mover.PIDActive = true;
+
+            PhysicsActor hover = m_physics.AddPrimShape("hover/2", PrimitiveBaseShape.CreateBox(), new Vector3(140f, 100f, 30f),
+                one, Quaternion.Identity, true, false, 0, 8001);
+            hover.PIDHoverHeight = 3f;
+            hover.PIDHoverType = PIDHoverType.Ground;
+            hover.PIDHoverTau = 0.4f;
+            hover.PIDHoverActive = true;
+
+            RunFor(4000);
+            Assert.Less(Vector3.Distance(mover.Position, target), 0.05f, "llMoveToTarget reaches and holds the target against gravity");
+            Assert.AreEqual(24f, hover.Position.Z, 0.05f, "llSetHoverHeight holds 3 m above the 21 m ground");
+            Assert.AreEqual(140f, hover.Position.X, 0.05f, "hover does not drift sideways");
+
+            // Release the controller: the body falls.
+            mover.PIDActive = false;
+            RunFor(3000);
+            Assert.AreEqual(21.5f, mover.Position.Z, 0.1f, "once released the body falls to the ground");
+
+            m_physics.RemovePrim(mover);
+            m_physics.RemovePrim(hover);
+        }
+
         /// <summary>Simulate for about the given wall time; the scene's accumulator needs real time to pass.</summary>
         private void RunFor(int milliseconds)
         {

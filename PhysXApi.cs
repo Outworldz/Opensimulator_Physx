@@ -522,6 +522,12 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             PxRigidDynamic_setAngularVelocity_mut((PxRigidDynamic*)body, &v, true);
         }
 
+        public Vector3 GetBodyLinearVelocity(IntPtr body)
+        {
+            PxVec3 v = PxRigidBody_getLinearVelocity((PxRigidBody*)body);
+            return new Vector3(v.x, v.y, v.z);
+        }
+
         public bool IsBodySleeping(IntPtr body)
         {
             return PxRigidDynamic_isSleeping((PxRigidDynamic*)body);

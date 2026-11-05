@@ -164,6 +164,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         private int m_heightMapSizeX;
         private int m_heightMapSizeY;
 
+        internal float WaterLevel { get { return m_waterLevel; } }
+
         /// <summary>Terrain height at a world x,y from the last SetTerrain, or 0 if none.</summary>
         internal float TerrainHeightAt(float x, float y)
         {

@@ -97,6 +97,15 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         private Vector3 m_constantForce;
         private Vector3 m_constantTorque;
 
+        // llMoveToTarget and llSetHoverHeight, ubOde's controllers.
+        private Vector3 m_pidTarget;
+        private float m_pidTau;
+        private bool m_usePID;
+        private float m_hoverHeight;
+        private float m_hoverTau;
+        private bool m_useHoverPID;
+        private PIDHoverType m_hoverType;
+
         // OpenSim material numbers to friction and restitution, ubOde's table.
         private static readonly float[,] s_materialTable =
         {
@@ -252,14 +261,105 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             if (!m_isDynamic || m_actor == IntPtr.Zero)
                 return;
 
-            float factor = (1f - m_buoyancy) * m_gravModifier;
+            float mass = TotalMass;
             Vector3 force = m_constantForce;
-            if (factor != 1f)
-                force.Z += TotalMass * gravity * (factor - 1f);
+            if (!ApplyMotionControl(dt, gravity, mass, ref force))
+            {
+                float factor = (1f - m_buoyancy) * m_gravModifier;
+                if (factor != 1f)
+                    force.Z += mass * gravity * (factor - 1f);
+            }
             if (force != Vector3.Zero)
                 m_api.AddBodyForce(m_actor, force, false);
             if (m_constantTorque != Vector3.Zero)
                 m_api.AddBodyTorque(m_actor, m_constantTorque, false);
+        }
+
+        /// <summary>
+        /// ubOde's move-to-target and hover controllers. Both work in velocity:
+        /// the wanted velocity is the error over tau, limited to 0.05..50 m/s,
+        /// and the force is mass * (wanted - current) / dt with gravity
+        /// cancelled. Within 2 cm (1 cm for hover) the body is placed exactly.
+        /// Returns false when neither controller is active.
+        /// </summary>
+        private bool ApplyMotionControl(float dt, float gravity, float mass, ref Vector3 force)
+        {
+            if (m_usePID && m_pidTau > 0f)
+            {
+                m_api.GetActorPose(m_actor, out Vector3 pos, out Quaternion rot);
+                Vector3 error = m_pidTarget - pos;
+                if (error.ApproxZero(0.02f))
+                {
+                    m_api.SetActorPose(m_actor, m_pidTarget, rot);
+                    m_api.SetBodyLinearVelocity(m_actor, Vector3.Zero);
+                    force.Z -= mass * gravity;
+                    return true;
+                }
+
+                m_zeroFlag = false;
+                Vector3 wanted = error / m_pidTau;
+                float speed = wanted.Length();
+                if (speed > 50f)
+                    wanted *= 50f / speed;
+                else if (speed < 0.05f)
+                    wanted *= 0.05f / speed;
+                Vector3 velocity = m_api.GetBodyLinearVelocity(m_actor);
+                force += (wanted - velocity) * (mass / dt);
+                force.Z -= mass * gravity;
+                return true;
+            }
+
+            if (m_useHoverPID && m_hoverTau != 0f && m_hoverHeight != 0f)
+            {
+                m_api.GetActorPose(m_actor, out Vector3 pos, out Quaternion rot);
+                float ground = m_scene.TerrainHeightAt(pos.X, pos.Y);
+                float target;
+                switch (m_hoverType)
+                {
+                    case PIDHoverType.GroundAndWater:
+                        target = Math.Max(ground, m_scene.WaterLevel) + m_hoverHeight;
+                        break;
+                    case PIDHoverType.Water:
+                        target = m_scene.WaterLevel + m_hoverHeight;
+                        break;
+                    case PIDHoverType.Absolute:
+                        target = m_hoverHeight;
+                        break;
+                    default:
+                        target = ground + m_hoverHeight;
+                        break;
+                }
+
+                force.Z -= mass * gravity;
+                if (target <= ground && !m_isVolumeDetect)
+                    return true;    // never hover underground: just float
+
+                Vector3 velocity = m_api.GetBodyLinearVelocity(m_actor);
+                float error = target - pos.Z;
+                if (Math.Abs(error) < 0.01f)
+                {
+                    m_api.SetActorPose(m_actor, new Vector3(pos.X, pos.Y, target), rot);
+                    m_api.SetBodyLinearVelocity(m_actor, new Vector3(velocity.X, velocity.Y, 0f));
+                    return true;
+                }
+
+                m_zeroFlag = false;
+                float wantedZ = error / m_hoverTau;
+                if (wantedZ < 0f)
+                    wantedZ = Math.Clamp(wantedZ, -50f, -0.1f);
+                else
+                    wantedZ = Math.Clamp(wantedZ, 0.1f, 50f);
+                force.Z += mass * (wantedZ - velocity.Z) / dt;
+                return true;
+            }
+
+            return false;
+        }
+
+        private void WakeIfDynamic()
+        {
+            if (m_isDynamic && m_actor != IntPtr.Zero)
+                m_api.WakeBody(m_actor);
         }
 
         /// <summary>
@@ -863,25 +963,96 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             }
         }
 
-        public override Vector3 PIDTarget { set { } }
+        public override Vector3 PIDTarget
+        {
+            set
+            {
+                if (!value.IsFinite())
+                    return;
+                lock (m_scene.SimLock)
+                {
+                    m_pidTarget = value;
+                    WakeIfDynamic();
+                }
+            }
+        }
 
         public override bool PIDActive
         {
-            get { return false; }
-            set { }
+            get { return m_usePID; }
+            set
+            {
+                lock (m_scene.SimLock)
+                {
+                    m_usePID = value;
+                    WakeIfDynamic();
+                }
+            }
         }
 
-        public override float PIDTau { set { } }
+        /// <summary>Time constant in seconds; values under 0.05 s are raised to 0.05 s, as in ubOde.</summary>
+        public override float PIDTau
+        {
+            set
+            {
+                lock (m_scene.SimLock)
+                {
+                    m_pidTau = value > 0f ? Math.Max(0.05f, value) : 0f;
+                    WakeIfDynamic();
+                }
+            }
+        }
 
         public override bool PIDHoverActive
         {
-            get { return false; }
-            set { }
+            get { return m_useHoverPID; }
+            set
+            {
+                lock (m_scene.SimLock)
+                {
+                    m_useHoverPID = value;
+                    WakeIfDynamic();
+                }
+            }
         }
 
-        public override float PIDHoverHeight { set { } }
-        public override PIDHoverType PIDHoverType { set { } }
-        public override float PIDHoverTau { set { } }
+        public override float PIDHoverHeight
+        {
+            set
+            {
+                lock (m_scene.SimLock)
+                {
+                    m_hoverHeight = value;
+                    if (value == 0f)
+                        m_useHoverPID = false;
+                    WakeIfDynamic();
+                }
+            }
+        }
+
+        public override PIDHoverType PIDHoverType
+        {
+            set
+            {
+                lock (m_scene.SimLock)
+                {
+                    m_hoverType = value;
+                    WakeIfDynamic();
+                }
+            }
+        }
+
+        public override float PIDHoverTau
+        {
+            set
+            {
+                lock (m_scene.SimLock)
+                {
+                    m_hoverTau = value > 0f ? Math.Max(0.05f, value) : 0f;
+                    WakeIfDynamic();
+                }
+            }
+        }
 
         public override Quaternion APIDTarget { set { } }
         public override bool APIDActive { set { } }
