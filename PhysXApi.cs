@@ -413,6 +413,36 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             return count;
         }
 
+        // Materials are shared PhysX objects; one per friction/restitution pair.
+        private readonly System.Collections.Generic.Dictionary<(float, float), IntPtr> m_materials =
+            new System.Collections.Generic.Dictionary<(float, float), IntPtr>();
+
+        private IntPtr GetMaterial(float friction, float restitution)
+        {
+            var key = (friction, restitution);
+            if (!m_materials.TryGetValue(key, out IntPtr material))
+            {
+                material = (IntPtr)PxPhysics_createMaterial_mut(s_physics, friction, friction, restitution);
+                m_materials[key] = material;
+            }
+            return material;
+        }
+
+        public void SetShapeMaterial(IntPtr shape, float friction, float restitution)
+        {
+            PxMaterial* material = (PxMaterial*)GetMaterial(friction, restitution);
+            PxShape_setMaterials_mut((PxShape*)shape, &material, 1);
+        }
+
+        /// <summary>Lock rotation about the axes given in OpenSim's RotationAxisLocks bits (0x02 X, 0x04 Y, 0x08 Z).</summary>
+        public void SetAngularLocks(IntPtr body, byte locks)
+        {
+            PxRigidDynamic* b = (PxRigidDynamic*)body;
+            PxRigidDynamic_setRigidDynamicLockFlag_mut(b, PxRigidDynamicLockFlag.LockAngularX, (locks & 0x02) != 0);
+            PxRigidDynamic_setRigidDynamicLockFlag_mut(b, PxRigidDynamicLockFlag.LockAngularY, (locks & 0x04) != 0);
+            PxRigidDynamic_setRigidDynamicLockFlag_mut(b, PxRigidDynamicLockFlag.LockAngularZ, (locks & 0x08) != 0);
+        }
+
         public void ReleaseShape(IntPtr shape)
         {
             if (shape != IntPtr.Zero)
@@ -678,6 +708,9 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 PxScene_release_mut(m_scene);
                 m_scene = null;
             }
+            foreach (IntPtr material in m_materials.Values)
+                PxRefCounted_release_mut((PxRefCounted*)material);
+            m_materials.Clear();
             if (m_eventCallback != null)
             {
                 destroy_simulation_event_callbacks(m_eventCallback);

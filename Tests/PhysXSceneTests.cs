@@ -503,6 +503,76 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
                 m_physics.RemovePrim(p);
         }
 
+        [Test]
+        public void BuoyancyGravityModifierForceAndAxisLocks()
+        {
+            float[] heights = new float[RegionSize * RegionSize];
+            for (int i = 0; i < heights.Length; i++)
+                heights[i] = 21f;
+            m_physics.SetTerrain(heights);
+            Vector3 one = new Vector3(1f, 1f, 1f);
+
+            PhysicsActor floater = m_physics.AddPrimShape("floater/1", PrimitiveBaseShape.CreateBox(), new Vector3(100f, 128f, 40f),
+                one, Quaternion.Identity, true, false, 0, 7000);
+            floater.Buoyancy = 1f;
+            PhysicsActor weightless = m_physics.AddPrimShape("weightless/2", PrimitiveBaseShape.CreateBox(), new Vector3(110f, 128f, 40f),
+                one, Quaternion.Identity, true, false, 0, 7001);
+            weightless.GravModifier = 0f;
+            PhysicsActor pushed = m_physics.AddPrimShape("pushed/3", PrimitiveBaseShape.CreateBox(), new Vector3(120f, 128f, 40f),
+                one, Quaternion.Identity, true, false, 0, 7002);
+            pushed.Buoyancy = 1f;
+            pushed.Force = new Vector3(0f, 0f, pushed.Mass * 2f);      // 2 m/s^2 upward
+            PhysicsActor locked = m_physics.AddPrimShape("locked/4", PrimitiveBaseShape.CreateBox(), new Vector3(130f, 128f, 40f),
+                one, Quaternion.Identity, true, false, 0, 7003);
+            locked.Buoyancy = 1f;
+            locked.LockAngularMotion(0x02 | 0x04);                    // X and Y locked, Z free
+            locked.RotationalVelocity = new Vector3(4f, 4f, 2f);
+
+            RunFor(1500);
+            Assert.AreEqual(40f, floater.Position.Z, 0.05f, "buoyancy 1 floats");
+            Assert.AreEqual(40f, weightless.Position.Z, 0.05f, "gravity modifier 0 floats");
+            Assert.Greater(pushed.Position.Z, 41f, "a constant upward force lifts a weightless body");
+            Quaternion q = locked.Orientation;
+            Assert.Less(Math.Abs(q.X) + Math.Abs(q.Y), 0.02f, "rotation about locked X and Y stays at zero");
+            Assert.Greater(Math.Abs(q.Z), 0.1f, "rotation about free Z happens");
+
+            foreach (PhysicsActor p in new[] { floater, weightless, pushed, locked })
+                m_physics.RemovePrim(p);
+        }
+
+        [Test]
+        public void RubberBouncesHigherThanStone()
+        {
+            float[] heights = new float[RegionSize * RegionSize];
+            for (int i = 0; i < heights.Length; i++)
+                heights[i] = 21f;
+            m_physics.SetTerrain(heights);
+
+            PhysicsActor rubber = m_physics.AddPrimShape("rubber/1", PrimitiveBaseShape.CreateSphere(), new Vector3(100f, 100f, 26f),
+                new Vector3(0.5f, 0.5f, 0.5f), Quaternion.Identity, true, false, 0, 7100);
+            rubber.SetMaterial(6);      // Rubber
+            PhysicsActor stone = m_physics.AddPrimShape("stone/2", PrimitiveBaseShape.CreateSphere(), new Vector3(110f, 100f, 26f),
+                new Vector3(0.5f, 0.5f, 0.5f), Quaternion.Identity, true, false, 0, 7101);
+            stone.SetMaterial(0);       // Stone
+
+            float rubberPeak = 0f, stonePeak = 0f;
+            bool rubberHit = false, stoneHit = false;
+            for (int i = 0; i < 150; i++)
+            {
+                Thread.Sleep(20);
+                m_physics.Simulate(0.02f);
+                if (rubber.Position.Z < 21.4f) rubberHit = true;
+                else if (rubberHit) rubberPeak = Math.Max(rubberPeak, rubber.Position.Z);
+                if (stone.Position.Z < 21.4f) stoneHit = true;
+                else if (stoneHit) stonePeak = Math.Max(stonePeak, stone.Position.Z);
+            }
+            Assert.IsTrue(rubberHit && stoneHit, "both spheres reach the ground");
+            Assert.Greater(rubberPeak, stonePeak + 0.2f, "rubber bounces clearly higher than stone");
+
+            m_physics.RemovePrim(rubber);
+            m_physics.RemovePrim(stone);
+        }
+
         /// <summary>Simulate for about the given wall time; the scene's accumulator needs real time to pass.</summary>
         private void RunFor(int milliseconds)
         {

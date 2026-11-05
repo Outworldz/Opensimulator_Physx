@@ -333,6 +333,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 {
                     for (int i = 0; i < m_characters.Count; i++)
                         m_characters[i].Step(m_fixedStep, m_gravity);
+                    foreach (PhysXPrim prim in m_activePrims)
+                        prim.PreStep(m_fixedStep, m_gravity);
 
                     m_api.Step(m_fixedStep);
                     m_stepTime -= m_fixedStep;

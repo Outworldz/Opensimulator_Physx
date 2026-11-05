@@ -93,6 +93,22 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         private float m_friction = 0.5f;
         private float m_restitution = 0.1f;
         private float m_buoyancy;
+        private byte m_angularLocks;
+        private Vector3 m_constantForce;
+        private Vector3 m_constantTorque;
+
+        // OpenSim material numbers to friction and restitution, ubOde's table.
+        private static readonly float[,] s_materialTable =
+        {
+            { 0.8f, 0.4f },     // Stone
+            { 0.3f, 0.4f },     // Metal
+            { 0.2f, 0.7f },     // Glass
+            { 0.6f, 0.5f },     // Wood
+            { 0.9f, 0.3f },     // Flesh
+            { 0.4f, 0.7f },     // Plastic
+            { 0.9f, 0.95f },    // Rubber
+            { 0.0f, 0.0f },     // light
+        };
 
         internal PhysXPrim(string name, PhysXScene scene, PhysXApi api, PrimitiveBaseShape pbs, Vector3 position,
             Vector3 size, Quaternion rotation, bool isPhysical, bool isPhantom, byte shapeType, uint localID)
@@ -145,6 +161,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 : m_isPhantom ? PhysXApi.ShapeKind.Phantom
                 : PhysXApi.ShapeKind.Solid;
             m_api.SetShapeKind(m_shape, shapeKind);
+            m_api.SetShapeMaterial(m_shape, m_friction, m_restitution);
             if (shapeKind != PhysXApi.ShapeKind.Solid)
                 kind += " " + shapeKind.ToString().ToLowerInvariant();
 
@@ -157,6 +174,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                         m_api.SetBodyLinearVelocity(m_actor, m_velocity);
                     if (m_rotationalVelocity != Vector3.Zero)
                         m_api.SetBodyAngularVelocity(m_actor, m_rotationalVelocity);
+                    if (m_angularLocks != 0)
+                        m_api.SetAngularLocks(m_actor, m_angularLocks);
                     m_zeroFlag = false;
                     m_scene.SetPrimActive(this, true);
                 }
@@ -188,6 +207,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             if (m_shape == IntPtr.Zero)
                 return;
             m_api.SetShapeKind(m_shape, kind);
+            m_api.SetShapeMaterial(m_shape, m_friction, m_restitution);
             m_api.AttachShape(root.m_actor, m_shape, m_localPos, m_localRot);
         }
 
@@ -218,6 +238,28 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         private Quaternion WorldRotation
         {
             get { return m_parent == null ? m_orientation : m_parent.m_orientation * m_localRot; }
+        }
+
+        /// <summary>
+        /// Before each simulation step, for a dynamic root: correct gravity for
+        /// buoyancy and the gravity modifier, as ubOde does with
+        /// mass * g * (1 - buoyancy) * gravmod, and apply llSetForce/llSetTorque.
+        /// PhysX already applies mass * g, so only the difference is added.
+        /// Called under the scene lock.
+        /// </summary>
+        internal void PreStep(float dt, float gravity)
+        {
+            if (!m_isDynamic || m_actor == IntPtr.Zero)
+                return;
+
+            float factor = (1f - m_buoyancy) * m_gravModifier;
+            Vector3 force = m_constantForce;
+            if (factor != 1f)
+                force.Z += TotalMass * gravity * (factor - 1f);
+            if (force != Vector3.Zero)
+                m_api.AddBodyForce(m_actor, force, false);
+            if (m_constantTorque != Vector3.Zero)
+                m_api.AddBodyTorque(m_actor, m_constantTorque, false);
         }
 
         /// <summary>
@@ -453,7 +495,34 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         {
             get { return m_parent ?? (PhysicsActor)this; }
         }
-        public override void LockAngularMotion(byte axislocks) { }
+        public override void LockAngularMotion(byte axislocks)
+        {
+            lock (m_scene.SimLock)
+            {
+                m_angularLocks = axislocks;
+                if (m_isDynamic && m_actor != IntPtr.Zero)
+                    m_api.SetAngularLocks(m_actor, m_angularLocks);
+            }
+        }
+
+        public override void SetMaterial(int material)
+        {
+            if (material < 0 || material >= s_materialTable.GetLength(0))
+                return;
+            m_friction = s_materialTable[material, 0];
+            m_restitution = s_materialTable[material, 1];
+            ApplyMaterial();
+        }
+
+        /// <summary>Push the current friction and restitution onto this prim's shape.</summary>
+        private void ApplyMaterial()
+        {
+            lock (m_scene.SimLock)
+            {
+                if (m_shape != IntPtr.Zero)
+                    m_api.SetShapeMaterial(m_shape, m_friction, m_restitution);
+            }
+        }
 
         public override Vector3 Position
         {
@@ -518,10 +587,21 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             get { return Math.Max(0.01f, m_density * m_size.X * m_size.Y * m_size.Z); }
         }
 
+        /// <summary>llSetForce: a force applied every step until changed.</summary>
         public override Vector3 Force
         {
-            get { return Vector3.Zero; }
-            set { }
+            get { return m_constantForce; }
+            set
+            {
+                if (!value.IsFinite())
+                    return;
+                lock (m_scene.SimLock)
+                {
+                    m_constantForce = value;
+                    if (m_isDynamic && m_actor != IntPtr.Zero)
+                        m_api.WakeBody(m_actor);
+                }
+            }
         }
 
         public override int VehicleType
@@ -578,10 +658,21 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             }
         }
 
+        /// <summary>llSetTorque: a torque applied every step until changed.</summary>
         public override Vector3 Torque
         {
-            get { return Vector3.Zero; }
-            set { }
+            get { return m_constantTorque; }
+            set
+            {
+                if (!value.IsFinite())
+                    return;
+                lock (m_scene.SimLock)
+                {
+                    m_constantTorque = value;
+                    if (m_isDynamic && m_actor != IntPtr.Zero)
+                        m_api.WakeBody(m_actor);
+                }
+            }
         }
 
         public override float CollisionScore
@@ -707,7 +798,15 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         public override float Buoyancy
         {
             get { return m_buoyancy; }
-            set { m_buoyancy = value; }
+            set
+            {
+                lock (m_scene.SimLock)
+                {
+                    m_buoyancy = value;
+                    if (m_isDynamic && m_actor != IntPtr.Zero)
+                        m_api.WakeBody(m_actor);
+                }
+            }
         }
 
         public override float Density
@@ -729,19 +828,39 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         public override float GravModifier
         {
             get { return m_gravModifier; }
-            set { m_gravModifier = value; }
+            set
+            {
+                lock (m_scene.SimLock)
+                {
+                    m_gravModifier = value;
+                    if (m_isDynamic && m_actor != IntPtr.Zero)
+                        m_api.WakeBody(m_actor);
+                }
+            }
         }
 
         public override float Friction
         {
             get { return m_friction; }
-            set { m_friction = value; }
+            set
+            {
+                if (value == m_friction || !float.IsFinite(value))
+                    return;
+                m_friction = value;
+                ApplyMaterial();
+            }
         }
 
         public override float Restitution
         {
             get { return m_restitution; }
-            set { m_restitution = value; }
+            set
+            {
+                if (value == m_restitution || !float.IsFinite(value))
+                    return;
+                m_restitution = value;
+                ApplyMaterial();
+            }
         }
 
         public override Vector3 PIDTarget { set { } }
