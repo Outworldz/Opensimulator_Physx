@@ -106,6 +106,9 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
         public bool IsValid { get { return m_controller != IntPtr.Zero; } }
 
+        /// <summary>The controller's kinematic actor, for matching query results.</summary>
+        internal IntPtr Actor { get { return m_controller == IntPtr.Zero ? IntPtr.Zero : m_api.GetCharacterActor(m_controller); } }
+
         private static float CapsuleHeight(Vector3 size)
         {
             // PhysX capsule height excludes the two hemispherical ends.

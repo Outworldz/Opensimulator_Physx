@@ -26,6 +26,7 @@
  */
 
 using System;
+using System.Collections.Generic;
 using System.Threading;
 using Nini.Config;
 using NUnit.Framework;
@@ -650,6 +651,65 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             car.VehicleType = (int)Vehicle.TYPE_NONE;
             Assert.AreEqual(0, car.VehicleType);
             m_physics.RemovePrim(car);
+        }
+
+        [Test]
+        public void RayCastsHonourFiltersAndReportLocalIDs()
+        {
+            float[] heights = new float[RegionSize * RegionSize];
+            for (int i = 0; i < heights.Length; i++)
+                heights[i] = 21f;
+            m_physics.SetTerrain(heights);
+            Vector3 two = new Vector3(2f, 2f, 2f);
+
+            m_physics.AddPrimShape("solid/1", PrimitiveBaseShape.CreateBox(), new Vector3(128f, 128f, 22f),
+                two, Quaternion.Identity, false, false, 0, 9100);                          // top at 23
+            PhysicsActor phantom = m_physics.AddPrimShape("phantom/2", PrimitiveBaseShape.CreateBox(), new Vector3(128f, 128f, 26f),
+                two, Quaternion.Identity, false, true, 0, 9101);                          // top at 27
+            PhysicsActor avatar = m_physics.AddAvatar(9102, "Target", new Vector3(128f, 140f, 23f), new Vector3(0.45f, 0.6f, 1.8f), false);
+            RunFor(1000);
+
+            Assert.IsTrue(m_physics.SupportsRaycastWorldFiltered());
+            Vector3 down = new Vector3(0f, 0f, -1f);
+            Vector3 above = new Vector3(128f, 128f, 40f);
+
+            var all = (List<ContactResult>)m_physics.RaycastWorld(above, down, 30f, 5, RayFilterFlags.AllPrims | RayFilterFlags.land);
+            Assert.AreEqual(3, all.Count, "phantom, solid box, then terrain");
+            Assert.AreEqual(9101u, all[0].ConsumerID);
+            Assert.AreEqual(27f, all[0].Pos.Z, 0.02f);
+            Assert.AreEqual(9100u, all[1].ConsumerID);
+            Assert.AreEqual(23f, all[1].Pos.Z, 0.02f);
+            Assert.AreEqual(0u, all[2].ConsumerID, "terrain is localID 0");
+            Assert.AreEqual(21f, all[2].Pos.Z, 0.02f);
+            Assert.AreEqual(13f, all[0].Depth, 0.02f, "Depth is the distance along the ray");
+
+            var solidOnly = (List<ContactResult>)m_physics.RaycastWorld(above, down, 30f, 5, RayFilterFlags.PrimsNonPhantom);
+            Assert.AreEqual(1, solidOnly.Count);
+            Assert.AreEqual(9100u, solidOnly[0].ConsumerID, "phantoms and land filtered out");
+
+            var closest = (List<ContactResult>)m_physics.RaycastWorld(above, down, 30f, 5, RayFilterFlags.All | RayFilterFlags.ClosestHit);
+            Assert.AreEqual(1, closest.Count);
+            Assert.AreEqual(9101u, closest[0].ConsumerID);
+
+            var agents = (List<ContactResult>)m_physics.RaycastWorld(new Vector3(128f, 150f, avatar.Position.Z), new Vector3(0f, -1f, 0f), 20f, 5, RayFilterFlags.agent);
+            Assert.AreEqual(1, agents.Count, "avatars can be hit when asked for");
+            Assert.AreEqual(9102u, agents[0].ConsumerID);
+            Assert.AreEqual(140.25f, agents[0].Pos.Y, 0.1f);
+
+            bool called = false;
+            m_physics.RaycastWorld(above, down, 30f, (hit, point, id, dist, normal) =>
+            {
+                called = true;
+                Assert.IsTrue(hit);
+                Assert.AreEqual(9101u, id, "the single-hit form uses AllPrims and returns the nearest");
+            });
+            Assert.IsTrue(called);
+
+            var onActor = m_physics.RaycastActor(phantom, above, down, 30f, 5, RayFilterFlags.All);
+            Assert.AreEqual(1, onActor.Count);
+            Assert.AreEqual(9101u, onActor[0].ConsumerID);
+
+            m_physics.RemoveAvatar(avatar);
         }
 
         /// <summary>Simulate for about the given wall time; the scene's accumulator needs real time to pass.</summary>

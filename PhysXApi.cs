@@ -68,6 +68,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         public const uint QuerySolid = 1;
         public const uint QueryPhantom = 2;
         public const uint QueryVolumeDetect = 4;
+        public const uint QueryAgent = 8;
 
         public enum ShapeKind { Solid, Phantom, VolumeDetect }
 
@@ -621,7 +622,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             {
                 m_controllerManager = phys_PxCreateControllerManager(m_scene, false);
                 m_controllerFilterData = (PxFilterData*)System.Runtime.InteropServices.NativeMemory.Alloc((nuint)sizeof(PxFilterData));
-                *m_controllerFilterData = PxFilterData_new_2(QuerySolid, 0, 0, 0);
+                // Avatars sweep against solid shapes and each other, as in ubOde.
+                *m_controllerFilterData = PxFilterData_new_2(QuerySolid | QueryAgent, 0, 0, 0);
                 m_controllerFilters = PxControllerFilters_new(m_controllerFilterData, null, null);
             }
 
@@ -641,6 +643,18 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 controller = PxControllerManager_createController_mut(m_controllerManager, (PxControllerDesc*)desc);
             PxCapsuleControllerDesc_delete(desc);
 
+            if (controller != null)
+            {
+                // Tag the capsule so ray casts can find avatars.
+                PxRigidActor* actor = (PxRigidActor*)PxController_getActor(controller);
+                PxShape* shape;
+                if (PxRigidActor_getShapes(actor, &shape, 1, 0) == 1)
+                {
+                    PxFilterData fd = PxFilterData_new_2(QueryAgent, 0, 0, 0);
+                    PxShape_setQueryFilterData_mut(shape, &fd);
+                }
+            }
+
             return (IntPtr)controller;
         }
 
@@ -655,6 +669,71 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             {
                 return (byte)PxController_move_mut((PxController*)handle, &disp, 0.001f, dt, filters, null);
             }
+        }
+
+        /// <summary>The kinematic actor PhysX moves for a controller, as seen in query results.</summary>
+        public IntPtr GetCharacterActor(IntPtr handle)
+        {
+            return (IntPtr)PxController_getActor((PxController*)handle);
+        }
+
+        public struct RayHit
+        {
+            public IntPtr Actor;
+            public Vector3 Position;
+            public Vector3 Normal;
+            public float Distance;
+        }
+
+        /// <summary>
+        /// Every shape of the given query categories along a ray, nearest
+        /// first, up to hits.Length. Returns the number of hits written.
+        /// </summary>
+        public int Raycast(Vector3 origin, Vector3 direction, float length, uint categoryMask, RayHit[] hits)
+        {
+            if (length <= 0f || direction.LengthSquared() < 1e-12f)
+                return 0;
+            direction = Vector3.Normalize(direction);
+            PxVec3 o = PxVec3_new_3(origin.X, origin.Y, origin.Z);
+            PxVec3 dir = PxVec3_new_3(direction.X, direction.Y, direction.Z);
+            PxQueryFilterData filter = PxQueryFilterData_new();
+            filter.data = PxFilterData_new_2(categoryMask, 0, 0, 0);
+            filter.flags = PxQueryFlags.Static | PxQueryFlags.Dynamic | PxQueryFlags.NoBlock;
+
+            const int Max = 64;
+            PxRaycastHit* buffer = stackalloc PxRaycastHit[Max];
+            bool blockingHit;
+            int count = PxSceneQueryExt_raycastMultiple(m_scene, &o, &dir, length,
+                PxHitFlags.Position | PxHitFlags.Normal, buffer, Max, &blockingHit, &filter, null, null);
+            if (count < 0)
+                count = Max;            // overflow: the buffer holds Max valid hits
+
+            // Touching hits are not sorted; order them nearest first.
+            Span<int> order = stackalloc int[count];
+            for (int i = 0; i < count; i++)
+                order[i] = i;
+            for (int i = 1; i < count; i++)
+            {
+                int k = order[i];
+                int j = i - 1;
+                while (j >= 0 && buffer[order[j]].distance > buffer[k].distance)
+                {
+                    order[j + 1] = order[j];
+                    j--;
+                }
+                order[j + 1] = k;
+            }
+
+            int n = Math.Min(count, hits.Length);
+            for (int i = 0; i < n; i++)
+            {
+                PxRaycastHit* h = buffer + order[i];
+                hits[i].Actor = (IntPtr)h->actor;
+                hits[i].Position = new Vector3(h->position.x, h->position.y, h->position.z);
+                hits[i].Normal = new Vector3(h->normal.x, h->normal.y, h->normal.z);
+                hits[i].Distance = h->distance;
+            }
+            return n;
         }
 
         public Vector3 GetCharacterPosition(IntPtr handle)

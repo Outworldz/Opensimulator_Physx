@@ -454,5 +454,134 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         }
 
         #endregion
+
+        #region Ray casts
+
+        public override bool SupportsRayCast()
+        {
+            return true;
+        }
+
+        public override bool SupportsRaycastWorldFiltered()
+        {
+            return true;
+        }
+
+        public override void RaycastWorld(Vector3 position, Vector3 direction, float length, RaycastCallback retMethod)
+        {
+            if (retMethod == null)
+                return;
+            List<ContactResult> hits = CastRay(null, position, direction, length, 1, RayFilterFlags.AllPrims);
+            if (hits.Count > 0)
+                retMethod(true, hits[0].Pos, hits[0].ConsumerID, hits[0].Depth, hits[0].Normal);
+            else
+                retMethod(false, Vector3.Zero, 0, 999999999999f, Vector3.Zero);
+        }
+
+        public override void RaycastWorld(Vector3 position, Vector3 direction, float length, int Count, RayCallback retMethod)
+        {
+            retMethod?.Invoke(CastRay(null, position, direction, length, Count, RayFilterFlags.AllPrims));
+        }
+
+        public override List<ContactResult> RaycastWorld(Vector3 position, Vector3 direction, float length, int Count)
+        {
+            return CastRay(null, position, direction, length, Count, RayFilterFlags.AllPrims);
+        }
+
+        public override object RaycastWorld(Vector3 position, Vector3 direction, float length, int Count, RayFilterFlags filter)
+        {
+            return CastRay(null, position, direction, length, Count, filter);
+        }
+
+        public override List<ContactResult> RaycastActor(PhysicsActor actor, Vector3 position, Vector3 direction, float length, int Count, RayFilterFlags flags)
+        {
+            if (actor == null)
+                return new List<ContactResult>();
+            return CastRay(actor, position, direction, length, Count, RayFilterFlags.All);
+        }
+
+        /// <summary>
+        /// Ray cast under the simulation lock, so it never overlaps a step.
+        /// Hits are filtered by OpenSim's RayFilterFlags and reported nearest
+        /// first with the hit prim's (or linkset root's) or avatar's localID;
+        /// the terrain is localID 0. With only, keep hits on that actor.
+        /// </summary>
+        private List<ContactResult> CastRay(PhysicsActor only, Vector3 position, Vector3 direction, float length, int count, RayFilterFlags filter)
+        {
+            List<ContactResult> results = new List<ContactResult>();
+            if (m_api == null || !position.IsFinite() || !direction.IsFinite())
+                return results;
+
+            uint mask = 0;
+            if ((filter & (RayFilterFlags.land | RayFilterFlags.nonphysical | RayFilterFlags.physical)) != 0)
+                mask |= PhysXApi.QuerySolid;
+            if ((filter & RayFilterFlags.phantom) != 0)
+                mask |= PhysXApi.QueryPhantom;
+            if ((filter & RayFilterFlags.volumedtc) != 0)
+                mask |= PhysXApi.QueryVolumeDetect;
+            if ((filter & RayFilterFlags.agent) != 0)
+                mask |= PhysXApi.QueryAgent;
+            if (only != null)
+                mask = PhysXApi.QuerySolid | PhysXApi.QueryPhantom | PhysXApi.QueryVolumeDetect | PhysXApi.QueryAgent;
+            if (mask == 0)
+                return results;
+
+            if (count <= 0 || (filter & RayFilterFlags.ClosestHit) != 0)
+                count = 1;
+
+            lock (m_simLock)
+            {
+                if (m_api == null)
+                    return results;
+                PhysXApi.RayHit[] hits = new PhysXApi.RayHit[64];
+                int n = m_api.Raycast(position, direction, length, mask, hits);
+                for (int i = 0; i < n && results.Count < count; i++)
+                {
+                    uint id;
+                    if (!ClassifyHit(hits[i].Actor, filter, only, out id))
+                        continue;
+                    results.Add(new ContactResult
+                    {
+                        Pos = hits[i].Position,
+                        Normal = hits[i].Normal,
+                        Depth = hits[i].Distance,
+                        ConsumerID = id
+                    });
+                }
+            }
+            return results;
+        }
+
+        private bool ClassifyHit(IntPtr actor, RayFilterFlags filter, PhysicsActor only, out uint localID)
+        {
+            localID = 0;
+            if (actor == m_api.TerrainActor)
+                return only == null && (filter & RayFilterFlags.land) != 0;
+
+            PhysXPrim prim = FindPrim(actor);
+            if (prim != null)
+            {
+                localID = prim.LocalID;
+                if (only != null)
+                    return only == prim || only.ParentActor == prim;
+                if (prim.IsVolumeDtc)
+                    return (filter & RayFilterFlags.volumedtc) != 0;
+                if (prim.Phantom)
+                    return (filter & RayFilterFlags.phantom) != 0;
+                return (filter & (prim.IsPhysical ? RayFilterFlags.physical : RayFilterFlags.nonphysical)) != 0;
+            }
+
+            foreach (PhysXCharacter character in m_characters)
+            {
+                if (character.Actor == actor)
+                {
+                    localID = character.LocalID;
+                    return only != null ? only == character : (filter & RayFilterFlags.agent) != 0;
+                }
+            }
+            return false;
+        }
+
+        #endregion
     }
 }
