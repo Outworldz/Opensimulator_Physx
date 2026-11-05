@@ -1,0 +1,201 @@
+/*
+ * Copyright (c) Contributors, http://opensimulator.org/
+ * See CONTRIBUTORS.TXT for a full list of copyright holders.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions are met:
+ *     * Redistributions of source code must retain the above copyright
+ *       notice, this list of conditions and the following disclaimer.
+ *     * Redistributions in binary form must reproduce the above copyright
+ *       notice, this list of conditions and the following disclaimer in the
+ *       documentation and/or other materials provided with the distribution.
+ *     * Neither the name of the OpenSimulator Project nor the
+ *       names of its contributors may be used to endorse or promote products
+ *       derived from this software without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+ * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+ * DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+ * (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+ * LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+ * ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+ * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using log4net;
+using Nini.Config;
+using OpenMetaverse;
+using OpenSim.Framework;
+using OpenSim.Region.Framework.Scenes;
+using OpenSim.Region.PhysicsModules.SharedBase;
+
+namespace OpenSim.Region.PhysicsModule.PhysX
+{
+    /// <summary>
+    /// PhysicsScene backed by one NVIDIA PhysX PxScene. The simulation runs
+    /// at a fixed step; Simulate() accumulates wall time and takes as many
+    /// steps as fit, the same scheme ubOde uses.
+    /// </summary>
+    public class PhysXScene : PhysicsScene
+    {
+        private static readonly ILog m_log = LogManager.GetLogger(MethodBase.GetCurrentMethod().DeclaringType);
+
+        private readonly Scene m_frameWorkScene;
+        private readonly IConfigSource m_config;
+        private readonly object m_simLock = new object();
+
+        private PhysXApi m_api;
+        private IMesher m_mesher;
+
+        // Fixed step, matching ubOde's 50 Hz. Half a step of slack avoids
+        // taking a step when the heartbeat arrives slightly early.
+        private float m_fixedStep = 0.02f;
+        private float m_halfStep;
+        private float m_stepTime;
+        private double m_lastFrame;
+        private int m_frameCount;
+
+        public PhysXScene(Scene pscene, IConfigSource psourceconfig, string pname, string pversion)
+        {
+            EngineType = pname;
+            PhysicsSceneName = EngineType + "/" + pscene.RegionInfo.RegionName;
+            EngineName = pname + " " + pversion;
+            m_config = psourceconfig;
+            m_frameWorkScene = pscene;
+
+            Vector3 gravity = new Vector3(0f, 0f, -9.8f);
+            uint workerThreads = 1;
+
+            IConfig physicsconfig = m_config.Configs["PhysX"];
+            if (physicsconfig != null)
+            {
+                m_fixedStep = physicsconfig.GetFloat("FixedTimeStep", m_fixedStep);
+                gravity.Z = physicsconfig.GetFloat("Gravity", gravity.Z);
+                workerThreads = (uint)physicsconfig.GetInt("WorkerThreads", (int)workerThreads);
+            }
+            m_halfStep = m_fixedStep * 0.5f;
+
+            m_api = new PhysXApi(gravity, workerThreads);
+            if (!m_api.IsValid)
+            {
+                m_log.ErrorFormat("[PHYSX] {0}: failed to create PxScene; physics disabled", PhysicsSceneName);
+                m_api.Dispose();
+                m_api = null;
+                return;
+            }
+
+            m_frameWorkScene.RegisterModuleInterface<PhysicsScene>(this);
+            m_lastFrame = Util.GetTimeStamp();
+            m_log.InfoFormat("[PHYSX] {0}: scene created, step {1} s, {2} worker thread(s)",
+                PhysicsSceneName, m_fixedStep, workerThreads);
+        }
+
+        public void RegionLoaded()
+        {
+            if (m_api == null)
+                return;
+
+            m_mesher = m_frameWorkScene.RequestModuleInterface<IMesher>();
+            if (m_mesher == null)
+            {
+                m_log.ErrorFormat("[PHYSX] {0}: no mesher, module disabled", PhysicsSceneName);
+                return;
+            }
+
+            m_frameWorkScene.PhysicsEnabled = true;
+        }
+
+        #region PhysicsScene
+
+        public override PhysicsActor AddAvatar(string avName, Vector3 position, Vector3 velocity, Vector3 size, bool isFlying)
+        {
+            return PhysicsActor.Null;
+        }
+
+        public override void RemoveAvatar(PhysicsActor actor)
+        {
+        }
+
+        public override PhysicsActor AddPrimShape(string primName, PrimitiveBaseShape pbs, Vector3 position,
+                                                  Vector3 size, Quaternion rotation, bool isPhysical, uint localid)
+        {
+            return PhysicsActor.Null;
+        }
+
+        public override void RemovePrim(PhysicsActor prim)
+        {
+        }
+
+        public override float Simulate(float reqTimeStep)
+        {
+            if (m_api == null)
+                return 0;
+
+            double now = Util.GetTimeStamp();
+            m_stepTime += (float)(now - m_lastFrame);
+            m_lastFrame = now;
+
+            if (m_stepTime < m_halfStep)
+                return 0;
+
+            int steps = 0;
+            lock (m_simLock)
+            {
+                // Never let a stall turn into a burst of catch-up steps.
+                if (m_stepTime > 5f * m_fixedStep)
+                    m_stepTime = 5f * m_fixedStep;
+
+                while (m_stepTime > m_halfStep)
+                {
+                    m_api.Step(m_fixedStep);
+                    m_stepTime -= m_fixedStep;
+                    steps++;
+                }
+            }
+
+            m_frameCount += steps;
+
+            // Same convention as ubOde: the fraction of the requested time
+            // that was actually simulated, 1.0 when keeping up.
+            return steps * m_fixedStep / reqTimeStep;
+        }
+
+        public override void SetTerrain(float[] heightMap)
+        {
+        }
+
+        public override void SetWaterLevel(float baseheight)
+        {
+        }
+
+        public override void DeleteTerrain()
+        {
+        }
+
+        public override void Dispose()
+        {
+            lock (m_simLock)
+            {
+                if (m_api != null)
+                {
+                    m_api.Dispose();
+                    m_api = null;
+                    m_log.InfoFormat("[PHYSX] {0}: scene released after {1} steps", PhysicsSceneName, m_frameCount);
+                }
+            }
+        }
+
+        public override Dictionary<uint, float> GetTopColliders()
+        {
+            return new Dictionary<uint, float>();
+        }
+
+        #endregion
+    }
+}

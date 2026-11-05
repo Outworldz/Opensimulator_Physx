@@ -50,6 +50,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         // relative to the application base directory. There is no dllmap.
         private const string NativeName = "libmagicphysx";
 
+        private PhysXScene m_scene = null;
+
         private IConfigSource m_config;
         private bool m_Enabled = false;
 
@@ -108,18 +110,26 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         {
             if (!m_Enabled)
                 return;
+
+            m_scene = new PhysXScene(scene, m_config, Name, Version);
         }
 
         public void RemoveRegion(Scene scene)
         {
             if (!m_Enabled)
                 return;
+
+            // scene.Dispose() is called later directly by Scene.cs
+            // since it is seen as a module interface
+            m_scene = null;
         }
 
         public void RegionLoaded(Scene scene)
         {
             if (!m_Enabled)
                 return;
+
+            m_scene?.RegionLoaded();
         }
 
         #endregion
