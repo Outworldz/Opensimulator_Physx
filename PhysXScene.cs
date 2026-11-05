@@ -117,6 +117,14 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 return;
             }
 
+            // The terrain module only pushes edits; the engine pulls the initial
+            // heightmap and water height itself, as ubOde and BulletSim do.
+            RegionInfo info = m_frameWorkScene.RegionInfo;
+            float[] heightMap = m_frameWorkScene.Heightmap != null
+                ? m_frameWorkScene.Heightmap.GetFloatsSerialised()
+                : new float[info.RegionSizeX * info.RegionSizeY];
+            Initialise(m_frameWorkScene.PhysicsRequestAsset, heightMap, (float)info.RegionSettings.WaterHeight);
+
             m_frameWorkScene.PhysicsEnabled = true;
         }
 
