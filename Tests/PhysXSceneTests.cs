@@ -34,6 +34,7 @@ using OpenSim.Framework;
 using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Region.Framework.Scenes;
 using OpenSim.Region.PhysicsModule.ubODEMeshing;
+using OpenSim.Region.PhysicsModules.SharedBase;
 
 namespace OpenSim.Region.PhysicsModule.PhysX.Tests
 {
@@ -117,6 +118,33 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
         {
             // Too small for a 256x256 region: logged and ignored, never thrown.
             Assert.DoesNotThrow(() => m_physics.SetTerrain(new float[16]));
+        }
+
+        [Test]
+        public void AvatarFallsOntoTerrainAndStands()
+        {
+            float[] heights = new float[RegionSize * RegionSize];
+            for (int i = 0; i < heights.Length; i++)
+                heights[i] = 21f;
+            m_physics.SetTerrain(heights);
+
+            Vector3 size = new Vector3(0.45f, 0.6f, 1.8f);
+            PhysicsActor avatar = m_physics.AddAvatar("Test Avatar", new Vector3(128f, 128f, 25f), Vector3.Zero, size, false);
+            Assert.IsInstanceOf<PhysXCharacter>(avatar);
+
+            // About two seconds of wall time; a 4 m drop takes under one.
+            for (int i = 0; i < 100; i++)
+            {
+                Thread.Sleep(20);
+                m_physics.Simulate(0.02f);
+            }
+
+            Assert.IsTrue(avatar.CollidingGround, "avatar should report ground contact");
+            Assert.AreEqual(21f + size.Z / 2f, avatar.Position.Z, 0.1f, "capsule centre should rest half its height above the terrain");
+            Assert.AreEqual(128f, avatar.Position.X, 0.01f);
+            Assert.AreEqual(128f, avatar.Position.Y, 0.01f);
+
+            m_physics.RemoveAvatar(avatar);
         }
     }
 }

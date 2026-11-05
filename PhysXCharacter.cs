@@ -1,0 +1,321 @@
+/*
+ * Copyright (c) Contributors, http://opensimulator.org/
+ * See CONTRIBUTORS.TXT for a full list of copyright holders.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions are met:
+ *     * Redistributions of source code must retain the above copyright
+ *       notice, this list of conditions and the following disclaimer.
+ *     * Redistributions in binary form must reproduce the above copyright
+ *       notice, this list of conditions and the following disclaimer in the
+ *       documentation and/or other materials provided with the distribution.
+ *     * Neither the name of the OpenSimulator Project nor the
+ *       names of its contributors may be used to endorse or promote products
+ *       derived from this software without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+ * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+ * DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+ * (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+ * LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+ * ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+ * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+
+using System;
+using OpenMetaverse;
+using OpenSim.Framework;
+using OpenSim.Region.PhysicsModules.SharedBase;
+
+namespace OpenSim.Region.PhysicsModule.PhysX
+{
+    /// <summary>
+    /// An avatar: a PhysX capsule character controller moved by the target
+    /// velocity the scene presence sets. Walking and gravity only at this
+    /// stage; flying and collision events come later.
+    /// </summary>
+    public class PhysXCharacter : PhysicsActor
+    {
+        private const float CapsuleRadius = 0.25f;
+        private const float StepOffset = 0.3f;
+        private const float SlopeLimit = 0.707f;      // cos 45 degrees
+        private const float TerminalVelocity = -50f;
+
+        private const byte CollisionDown = 4;         // PxControllerCollisionFlags
+
+        private readonly PhysXScene m_scene;
+        private readonly PhysXApi m_api;
+        private IntPtr m_controller;
+
+        private Vector3 m_position;
+        private Vector3 m_velocity;
+        private Vector3 m_size;
+        private Quaternion m_orientation = Quaternion.Identity;
+        private float m_verticalVelocity;
+        private bool m_flying;
+        private bool m_isColliding;
+        private bool m_collidingGround;
+        private bool m_alwaysRun;
+        private bool m_throttleUpdates;
+
+        internal PhysXCharacter(string avName, PhysXScene scene, PhysXApi api, Vector3 position, Vector3 size, bool isFlying)
+        {
+            Name = avName;
+            m_scene = scene;
+            m_api = api;
+            m_size = size;
+            m_position = position;
+            m_flying = isFlying;
+
+            m_controller = m_api.CreateCharacter(position, CapsuleRadius, CapsuleHeight(size), StepOffset, SlopeLimit);
+        }
+
+        public bool IsValid { get { return m_controller != IntPtr.Zero; } }
+
+        private static float CapsuleHeight(Vector3 size)
+        {
+            // PhysX capsule height excludes the two hemispherical ends.
+            return Math.Max(0.1f, size.Z - 2f * CapsuleRadius);
+        }
+
+        /// <summary>
+        /// One fixed step, called by the scene under its simulation lock.
+        /// </summary>
+        internal void Step(float dt, float gravity)
+        {
+            if (m_controller == IntPtr.Zero)
+                return;
+
+            if (m_collidingGround && m_targetVelocity.Z <= 0f)
+                m_verticalVelocity = 0f;
+            m_verticalVelocity += gravity * dt;
+            if (m_verticalVelocity < TerminalVelocity)
+                m_verticalVelocity = TerminalVelocity;
+
+            Vector3 displacement = new Vector3(
+                m_targetVelocity.X * dt,
+                m_targetVelocity.Y * dt,
+                m_verticalVelocity * dt);
+
+            byte flags = m_api.MoveCharacter(m_controller, displacement, dt);
+            m_collidingGround = (flags & CollisionDown) != 0;
+            m_isColliding = flags != 0;
+            if (m_collidingGround && m_verticalVelocity < 0f)
+                m_verticalVelocity = 0f;
+
+            Vector3 newPosition = m_api.GetCharacterPosition(m_controller);
+            m_velocity = (newPosition - m_position) / dt;
+            m_position = newPosition;
+        }
+
+        internal void Release()
+        {
+            if (m_controller != IntPtr.Zero)
+            {
+                m_api.ReleaseCharacter(m_controller);
+                m_controller = IntPtr.Zero;
+            }
+        }
+
+        #region PhysicsActor
+
+        public override int PhysicsActorType
+        {
+            get { return (int)ActorTypes.Agent; }
+            set { }
+        }
+
+        public override bool Stopped { get { return false; } }
+
+        public override Vector3 Size
+        {
+            get { return m_size; }
+            set
+            {
+                m_size = value;
+                if (m_controller != IntPtr.Zero)
+                {
+                    lock (m_scene.SimLock)
+                        m_api.ResizeCharacter(m_controller, CapsuleRadius, CapsuleHeight(value));
+                }
+            }
+        }
+
+        public override PrimitiveBaseShape Shape { set { } }
+
+        public override bool Grabbed { set { } }
+        public override bool Selected { set { } }
+
+        public override void CrossingFailure() { }
+        public override void link(PhysicsActor obj) { }
+        public override void delink() { }
+        public override void LockAngularMotion(byte axislocks) { }
+
+        public override Vector3 Position
+        {
+            get { return m_position; }
+            set
+            {
+                m_position = value;
+                m_verticalVelocity = 0f;
+                if (m_controller != IntPtr.Zero)
+                {
+                    lock (m_scene.SimLock)
+                        m_api.SetCharacterPosition(m_controller, value);
+                }
+            }
+        }
+
+        public override float Mass { get { return 80f; } }
+
+        public override Vector3 Force
+        {
+            get { return Vector3.Zero; }
+            set { }
+        }
+
+        public override int VehicleType
+        {
+            get { return 0; }
+            set { }
+        }
+
+        public override void VehicleFloatParam(int param, float value) { }
+        public override void VehicleVectorParam(int param, Vector3 value) { }
+        public override void VehicleRotationParam(int param, Quaternion rotation) { }
+        public override void VehicleFlags(int param, bool remove) { }
+        public override void SetVolumeDetect(int param) { }
+
+        public override Vector3 GeometricCenter { get { return m_position; } }
+        public override Vector3 CenterOfMass { get { return m_position; } }
+
+        public override Vector3 Velocity
+        {
+            get { return m_velocity; }
+            set { m_velocity = value; }
+        }
+
+        public override Vector3 Torque
+        {
+            get { return Vector3.Zero; }
+            set { }
+        }
+
+        public override float CollisionScore
+        {
+            get { return 0f; }
+            set { }
+        }
+
+        public override Vector3 Acceleration
+        {
+            get { return Vector3.Zero; }
+            set { }
+        }
+
+        public override Quaternion Orientation
+        {
+            get { return m_orientation; }
+            set { m_orientation = value; }
+        }
+
+        public override bool IsPhysical
+        {
+            get { return false; }
+            set { }
+        }
+
+        public override bool Flying
+        {
+            get { return m_flying; }
+            set { m_flying = value; }
+        }
+
+        public override bool SetAlwaysRun
+        {
+            get { return m_alwaysRun; }
+            set { m_alwaysRun = value; }
+        }
+
+        public override bool ThrottleUpdates
+        {
+            get { return m_throttleUpdates; }
+            set { m_throttleUpdates = value; }
+        }
+
+        public override bool IsColliding
+        {
+            get { return m_isColliding; }
+            set { m_isColliding = value; }
+        }
+
+        public override bool CollidingGround
+        {
+            get { return m_collidingGround; }
+            set { m_collidingGround = value; }
+        }
+
+        public override bool CollidingObj
+        {
+            get { return false; }
+            set { }
+        }
+
+        public override Vector3 RotationalVelocity
+        {
+            get { return Vector3.Zero; }
+            set { }
+        }
+
+        public override bool Kinematic
+        {
+            get { return false; }
+            set { }
+        }
+
+        public override float Buoyancy
+        {
+            get { return 0f; }
+            set { }
+        }
+
+        public override Vector3 PIDTarget { set { } }
+
+        public override bool PIDActive
+        {
+            get { return false; }
+            set { }
+        }
+
+        public override float PIDTau { set { } }
+
+        public override bool PIDHoverActive
+        {
+            get { return false; }
+            set { }
+        }
+
+        public override float PIDHoverHeight { set { } }
+        public override PIDHoverType PIDHoverType { set { } }
+        public override float PIDHoverTau { set { } }
+
+        public override Quaternion APIDTarget { set { } }
+        public override bool APIDActive { set { } }
+        public override float APIDStrength { set { } }
+        public override float APIDDamping { set { } }
+
+        public override void AddForce(Vector3 force, bool pushforce) { }
+        public override void AvatarJump(float forceZ) { }
+        public override void AddAngularForce(Vector3 force, bool pushforce) { }
+        public override void SetMomentum(Vector3 momentum) { }
+
+        public override void SubscribeEvents(int ms) { }
+        public override void UnSubscribeEvents() { }
+        public override bool SubscribedEvents() { return false; }
+
+        #endregion
+    }
+}

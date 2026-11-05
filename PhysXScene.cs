@@ -52,6 +52,11 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
         private PhysXApi m_api;
         private IMesher m_mesher;
+        private readonly List<PhysXCharacter> m_characters = new List<PhysXCharacter>();
+        private float m_gravity = -9.8f;
+
+        /// <summary>Taken for every native call outside Simulate.</summary>
+        internal object SimLock { get { return m_simLock; } }
 
         // Fixed step, matching ubOde's 50 Hz. Half a step of slack avoids
         // taking a step when the heartbeat arrives slightly early.
@@ -83,6 +88,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 workerThreads = (uint)physicsconfig.GetInt("WorkerThreads", (int)workerThreads);
             }
             m_halfStep = m_fixedStep * 0.5f;
+            m_gravity = gravity.Z;
 
             m_api = new PhysXApi(gravity, workerThreads);
             if (!m_api.IsValid)
@@ -118,11 +124,34 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
         public override PhysicsActor AddAvatar(string avName, Vector3 position, Vector3 velocity, Vector3 size, bool isFlying)
         {
-            return PhysicsActor.Null;
+            if (m_api == null)
+                return PhysicsActor.Null;
+
+            PhysXCharacter character;
+            lock (m_simLock)
+            {
+                character = new PhysXCharacter(avName, this, m_api, position, size, isFlying);
+                if (!character.IsValid)
+                {
+                    m_log.ErrorFormat("[PHYSX] {0}: could not create a controller for {1}", PhysicsSceneName, avName);
+                    return PhysicsActor.Null;
+                }
+                m_characters.Add(character);
+            }
+            character.TargetVelocity = velocity;
+            return character;
         }
 
         public override void RemoveAvatar(PhysicsActor actor)
         {
+            if (actor is not PhysXCharacter character)
+                return;
+
+            lock (m_simLock)
+            {
+                m_characters.Remove(character);
+                character.Release();
+            }
         }
 
         public override PhysicsActor AddPrimShape(string primName, PrimitiveBaseShape pbs, Vector3 position,
@@ -156,6 +185,9 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
                 while (m_stepTime > m_halfStep)
                 {
+                    for (int i = 0; i < m_characters.Count; i++)
+                        m_characters[i].Step(m_fixedStep, m_gravity);
+
                     m_api.Step(m_fixedStep);
                     m_stepTime -= m_fixedStep;
                     steps++;
@@ -219,6 +251,10 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             {
                 if (m_api != null)
                 {
+                    foreach (PhysXCharacter character in m_characters)
+                        character.Release();
+                    m_characters.Clear();
+
                     m_api.Dispose();
                     m_api = null;
                     m_log.InfoFormat("[PHYSX] {0}: scene released after {1} steps", PhysicsSceneName, m_frameCount);

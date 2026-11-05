@@ -53,6 +53,9 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         private PxHeightField* m_terrainHeightField;
         private PxRigidStatic* m_terrainActor;
 
+        private PxControllerManager* m_controllerManager;
+        private PxControllerFilters m_controllerFilters;
+
         // PhysX height fields are Y-up in local space: local X = row, local Y =
         // height, local Z = column. This +90 degree rotation about X maps local
         // Y to world +Z and local Z to world -Y, so with the actor placed at
@@ -142,6 +145,79 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             return heightScale;
         }
 
+        #region Character controllers
+
+        /// <summary>
+        /// Create a Z-up capsule controller centred on position. The capsule's
+        /// total height is height + 2 * radius. Returns an opaque handle for
+        /// the other character calls, or IntPtr.Zero on failure.
+        /// </summary>
+        public IntPtr CreateCharacter(Vector3 position, float radius, float height, float stepOffset, float slopeLimit)
+        {
+            if (m_controllerManager == null)
+            {
+                m_controllerManager = phys_PxCreateControllerManager(m_scene, false);
+                m_controllerFilters = PxControllerFilters_new(null, null, null);
+            }
+
+            PxCapsuleControllerDesc* desc = PxCapsuleControllerDesc_new_alloc();
+            PxCapsuleControllerDesc_setToDefault_mut(desc);
+            desc->radius = radius;
+            desc->height = height;
+            desc->upDirection = PxVec3_new_3(0f, 0f, 1f);
+            desc->position = PxExtendedVec3_new_1(position.X, position.Y, position.Z);
+            desc->stepOffset = stepOffset;
+            desc->slopeLimit = slopeLimit;
+            desc->contactOffset = 0.05f;
+            desc->material = m_defaultMaterial;
+
+            PxController* controller = null;
+            if (PxControllerDesc_isValid((PxControllerDesc*)desc))
+                controller = PxControllerManager_createController_mut(m_controllerManager, (PxControllerDesc*)desc);
+            PxCapsuleControllerDesc_delete(desc);
+
+            return (IntPtr)controller;
+        }
+
+        /// <summary>
+        /// Sweep the controller by displacement. Returns the PxControllerCollisionFlags
+        /// bits: 1 sides, 2 up, 4 down.
+        /// </summary>
+        public byte MoveCharacter(IntPtr handle, Vector3 displacement, float dt)
+        {
+            PxVec3 disp = PxVec3_new_3(displacement.X, displacement.Y, displacement.Z);
+            fixed (PxControllerFilters* filters = &m_controllerFilters)
+            {
+                return (byte)PxController_move_mut((PxController*)handle, &disp, 0.001f, dt, filters, null);
+            }
+        }
+
+        public Vector3 GetCharacterPosition(IntPtr handle)
+        {
+            PxExtendedVec3* p = PxController_getPosition((PxController*)handle);
+            return new Vector3((float)p->x, (float)p->y, (float)p->z);
+        }
+
+        public void SetCharacterPosition(IntPtr handle, Vector3 position)
+        {
+            PxExtendedVec3 p = PxExtendedVec3_new_1(position.X, position.Y, position.Z);
+            PxController_setPosition_mut((PxController*)handle, &p);
+        }
+
+        public void ResizeCharacter(IntPtr handle, float radius, float height)
+        {
+            PxCapsuleController_setRadius_mut((PxCapsuleController*)handle, radius);
+            PxController_resize_mut((PxController*)handle, height);
+        }
+
+        public void ReleaseCharacter(IntPtr handle)
+        {
+            if (handle != IntPtr.Zero)
+                PxController_release_mut((PxController*)handle);
+        }
+
+        #endregion
+
         public void RemoveTerrain()
         {
             if (m_terrainActor != null)
@@ -180,6 +256,12 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         {
             if (m_scene != null)
             {
+                // Callers release their controllers first; the manager must go before the scene.
+                if (m_controllerManager != null)
+                {
+                    PxControllerManager_release_mut(m_controllerManager);
+                    m_controllerManager = null;
+                }
                 RemoveTerrain();
                 PxScene_release_mut(m_scene);
                 m_scene = null;
