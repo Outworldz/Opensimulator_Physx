@@ -693,6 +693,32 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
         }
 
         [Test]
+        public void CarVehicleBacksUp()
+        {
+            float[] heights = new float[RegionSize * RegionSize];
+            for (int i = 0; i < heights.Length; i++)
+                heights[i] = 21f;
+            m_physics.SetTerrain(heights);
+
+            PhysicsActor car = m_physics.AddPrimShape("car/3", PrimitiveBaseShape.CreateBox(), new Vector3(150f, 60f, 21.6f),
+                new Vector3(3f, 1.5f, 1f), Quaternion.Identity, true, false, 0, 9200);
+            RunFor(1000);
+            Vector3 start = car.Position;
+            car.VehicleType = (int)Vehicle.TYPE_CAR;
+
+            for (int i = 0; i < 4; i++)
+            {
+                car.VehicleVectorParam((int)Vehicle.LINEAR_MOTOR_DIRECTION, new Vector3(-5f, 0f, 0f));
+                RunFor(500);
+            }
+
+            Assert.Less(car.Position.X - start.X, -3f, "a negative linear motor drives the car backwards");
+
+            car.VehicleType = (int)Vehicle.TYPE_NONE;
+            m_physics.RemovePrim(car);
+        }
+
+        [Test]
         public void RayCastsHonourFiltersAndReportLocalIDs()
         {
             float[] heights = new float[RegionSize * RegionSize];
