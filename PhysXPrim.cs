@@ -63,6 +63,12 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         private Vector3 m_acceleration;
         private bool m_zeroFlag = true;
 
+        // Collision event reporting, the same cadence as PhysXCharacter.
+        private int m_eventSubscription;
+        private int m_eventElapsed;
+        private readonly CollisionEventUpdate m_collisionEvents = new CollisionEventUpdate();
+        private bool m_sentEmptyCollisionsEvent;
+
         private PrimitiveBaseShape m_pbs;
         private Vector3 m_position;
         private Vector3 m_size;
@@ -148,6 +154,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 m_acceleration = Vector3.Zero;
                 m_zeroFlag = true;
             }
+            if (m_actor != IntPtr.Zero)
+                m_scene.RegisterActor(m_actor, this);
             m_log.DebugFormat("[PHYSX] {0}: {1} {2} {3}", Name, m_isDynamic ? "dynamic" : "static", kind, m_size);
         }
 
@@ -228,6 +236,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 m_scene.SetPrimActive(this, false);
             if (m_actor != IntPtr.Zero)
             {
+                m_scene.UnregisterActor(m_actor);
                 m_api.RemoveActor(m_actor);     // releases exclusive shapes with the actor
                 m_actor = IntPtr.Zero;
                 m_shape = IntPtr.Zero;
@@ -630,9 +639,72 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             Velocity = momentum;
         }
 
-        public override void SubscribeEvents(int ms) { }
-        public override void UnSubscribeEvents() { }
-        public override bool SubscribedEvents() { return false; }
+        internal bool IsVolumeDetectShape { get { return m_isVolumeDetect; } }
+
+        public override void SubscribeEvents(int ms)
+        {
+            lock (m_scene.SimLock)
+            {
+                m_eventSubscription = ms;
+                m_eventElapsed = 0;
+                m_sentEmptyCollisionsEvent = false;
+                m_collisionEvents.Clear();
+                m_scene.SetPrimSubscribed(this, ms > 0);
+            }
+        }
+
+        public override void UnSubscribeEvents()
+        {
+            lock (m_scene.SimLock)
+            {
+                m_eventSubscription = 0;
+                m_collisionEvents.Clear();
+                m_scene.SetPrimSubscribed(this, false);
+            }
+        }
+
+        public override bool SubscribedEvents()
+        {
+            return m_eventSubscription > 0;
+        }
+
+        public override void AddCollisionEvent(uint collidedWith, ContactPoint contact)
+        {
+            if (m_eventSubscription > 0)
+                m_collisionEvents.AddCollider(collidedWith, contact);
+        }
+
+        public override void AddVDTCCollisionEvent(uint collidedWith, ContactPoint contact)
+        {
+            AddCollisionEvent(collidedWith, contact);
+        }
+
+        /// <summary>Called by the scene after the steps of a frame, under the scene lock.</summary>
+        internal void SendCollisions(int elapsedMs)
+        {
+            if (m_eventSubscription <= 0)
+                return;
+            if (m_eventElapsed < 50000)
+                m_eventElapsed += elapsedMs;
+            if (m_eventElapsed < m_eventSubscription)
+                return;
+
+            int count = m_collisionEvents.Count;
+            if (!m_sentEmptyCollisionsEvent || count > 0)
+            {
+                base.SendCollisionUpdate(m_collisionEvents);
+                m_eventElapsed = 0;
+                if (count == 0)
+                {
+                    m_sentEmptyCollisionsEvent = true;
+                }
+                else
+                {
+                    m_sentEmptyCollisionsEvent = false;
+                    m_collisionEvents.Clear();
+                }
+            }
+        }
 
         #endregion
     }

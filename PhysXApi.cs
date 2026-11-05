@@ -271,6 +271,35 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             PxShape_setQueryFilterData_mut(s, &fd);
         }
 
+        // PhysX capsules lie along local X; this turns X into world Z.
+        private static readonly PxQuat s_capsuleUpright = PxQuat_new_3(0f, -0.70710678f, 0f, 0.70710678f);
+
+        /// <summary>
+        /// Actors whose shapes overlap a Z-up capsule (radius, half height of
+        /// the cylinder part) centred at center, limited to shapes whose query
+        /// category is in categoryMask. Returns the number written to hits.
+        /// </summary>
+        public int OverlapCapsule(Vector3 center, float radius, float halfHeight, uint categoryMask, IntPtr[] hits)
+        {
+            PxCapsuleGeometry geom = PxCapsuleGeometry_new(radius, halfHeight);
+            PxVec3 p = PxVec3_new_3(center.X, center.Y, center.Z);
+            PxQuat q = s_capsuleUpright;
+            PxTransform pose = PxTransform_new_5(&p, &q);
+
+            PxQueryFilterData filter = PxQueryFilterData_new();
+            filter.data = PxFilterData_new_2(categoryMask, 0, 0, 0);
+            filter.flags = PxQueryFlags.Static | PxQueryFlags.Dynamic;
+
+            int max = Math.Min(hits.Length, 32);
+            PxOverlapHit* buffer = stackalloc PxOverlapHit[32];
+            int count = PxSceneQueryExt_overlapMultiple(m_scene, (PxGeometry*)&geom, &pose, buffer, (uint)max, &filter, null);
+            if (count < 0)
+                count = max;            // buffer overflow: the first max hits are valid
+            for (int i = 0; i < count; i++)
+                hits[i] = (IntPtr)buffer[i].actor;
+            return count;
+        }
+
         public void ReleaseShape(IntPtr shape)
         {
             if (shape != IntPtr.Zero)

@@ -80,6 +80,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         private bool m_throttleUpdates;
         private int m_stepsSinceContact = ContactGraceSteps;
         private bool m_groundContact;                 // raw result of the last step's sweep
+        private bool m_collidingObj;
+        private readonly IntPtr[] m_overlapHits = new IntPtr[32];
         private bool m_loggedFirstLanding;
 
         // Collision event reporting, same scheme as ubOde: contacts accumulate
@@ -176,9 +178,11 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                     Name, m_position.Z - m_size.Z * 0.5f, m_position.X, m_position.Y, terrain, m_position.Z - m_size.Z * 0.5f - terrain);
             }
 
+            bool onObject = ReportObjectContacts(stepVelocity);
+
             if (m_eventSubscription > 0)
             {
-                if (m_collidingGround)
+                if (m_collidingGround && !onObject)
                 {
                     // Same convention as ubOde: the normal points from the avatar
                     // into the ground and RelativeSpeed is the approach speed
@@ -193,6 +197,55 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 }
                 SendCollisions((int)(dt * 1000f));
             }
+        }
+
+        /// <summary>
+        /// Find prims touching the capsule (slightly inflated) and report the
+        /// contacts both ways, as ubOde does. Volume-detect prims hear about
+        /// the avatar but do not touch it. Returns true when the avatar stands
+        /// on an object rather than the terrain.
+        /// </summary>
+        private bool ReportObjectContacts(Vector3 stepVelocity)
+        {
+            float halfHeight = CapsuleHeight(m_size) * 0.5f;
+            int count = m_api.OverlapCapsule(m_position, CapsuleRadius + 0.06f, halfHeight + 0.04f,
+                PhysXApi.QuerySolid | PhysXApi.QueryVolumeDetect, m_overlapHits);
+
+            float feetZ = m_position.Z - m_size.Z * 0.5f;
+            bool onObject = m_groundContact && feetZ - m_scene.TerrainHeightAt(m_position.X, m_position.Y) > 0.2f;
+            bool touchedSolid = false;
+
+            for (int i = 0; i < count; i++)
+            {
+                PhysXPrim prim = m_scene.FindPrim(m_overlapHits[i]);
+                if (prim == null)
+                    continue;               // terrain or another controller
+
+                Vector3 toAvatar = m_position - prim.Position;
+                bool below = toAvatar.Z > halfHeight;
+                Vector3 normal = below ? -Vector3.UnitZ : -Vector3.Normalize(new Vector3(toAvatar.X, toAvatar.Y, 0f) + new Vector3(0f, 0f, 0.0001f));
+                Vector3 at = below ? new Vector3(m_position.X, m_position.Y, feetZ) : m_position;
+                ContactPoint contact = new ContactPoint(at, normal, 0.01f, below && onObject)
+                {
+                    RelativeSpeed = below ? Math.Min(0f, stepVelocity.Z) : 0f
+                };
+
+                if (prim.IsVolumeDetectShape)
+                {
+                    prim.AddVDTCCollisionEvent(LocalID, contact);
+                    continue;
+                }
+
+                touchedSolid = true;
+                if (m_eventSubscription > 0)
+                    AddCollisionEvent(prim.LocalID, contact);
+                ContactPoint reverse = contact;
+                reverse.SurfaceNormal = -contact.SurfaceNormal;
+                prim.AddCollisionEvent(LocalID, reverse);
+            }
+
+            m_collidingObj = touchedSolid;
+            return onObject && touchedSolid;
         }
 
         private void SendCollisions(int stepMs)
@@ -376,8 +429,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
         public override bool CollidingObj
         {
-            get { return false; }
-            set { }
+            get { return m_collidingObj; }
+            set { m_collidingObj = value; }
         }
 
         public override Vector3 RotationalVelocity

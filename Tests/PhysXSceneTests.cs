@@ -363,6 +363,58 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
                 m_physics.RemovePrim(p);
         }
 
+        [Test]
+        public void AvatarAndPrimReportContactsBothWays()
+        {
+            float[] heights = new float[RegionSize * RegionSize];
+            for (int i = 0; i < heights.Length; i++)
+                heights[i] = 21f;
+            m_physics.SetTerrain(heights);
+            Vector3 size = new Vector3(0.45f, 0.6f, 1.8f);
+
+            // Avatar 77 stands on box 4000.
+            PhysicsActor box = m_physics.AddPrimShape("floor/1", PrimitiveBaseShape.CreateBox(), new Vector3(128f, 128f, 22f),
+                new Vector3(4f, 4f, 2f), Quaternion.Identity, false, false, 0, 4000);
+            PhysicsActor avatar = m_physics.AddAvatar(77, "Toucher", new Vector3(128f, 128f, 25f), size, false);
+
+            // Volume detect 4001 the avatar will stand inside, elsewhere.
+            PhysicsActor vd = m_physics.AddPrimShape("vd/2", PrimitiveBaseShape.CreateBox(), new Vector3(60f, 60f, 22f),
+                new Vector3(4f, 4f, 4f), Quaternion.Identity, false, false, 0, 4001);
+            vd.SetVolumeDetect(1);
+
+            bool avatarSawBox = false, avatarSawGround = false, avatarSawVd = false, boxSawAvatar = false, vdSawAvatar = false;
+            avatar.OnCollisionUpdate += e =>
+            {
+                CollisionEventUpdate u = (CollisionEventUpdate)e;
+                avatarSawBox |= u.m_objCollisionList.ContainsKey(4000);
+                avatarSawGround |= u.m_objCollisionList.ContainsKey(0);
+                avatarSawVd |= u.m_objCollisionList.ContainsKey(4001);
+            };
+            box.OnCollisionUpdate += e => boxSawAvatar |= ((CollisionEventUpdate)e).m_objCollisionList.ContainsKey(77);
+            vd.OnCollisionUpdate += e => vdSawAvatar |= ((CollisionEventUpdate)e).m_objCollisionList.ContainsKey(77);
+            avatar.SubscribeEvents(50);
+            box.SubscribeEvents(50);
+            vd.SubscribeEvents(50);
+
+            RunFor(2500);
+            Assert.AreEqual(23f + size.Z / 2f, avatar.Position.Z, 0.12f);
+            Assert.IsTrue(avatar.CollidingObj, "standing on a prim sets CollidingObj");
+            Assert.IsTrue(avatarSawBox, "avatar must report the box it stands on");
+            Assert.IsFalse(avatarSawGround, "standing on a prim is not a ground contact");
+            Assert.IsTrue(boxSawAvatar, "box must report the avatar standing on it");
+
+            // Move into the volume detect.
+            avatar.Position = new Vector3(60f, 60f, 22f);
+            RunFor(1500);
+            Assert.IsTrue(vdSawAvatar, "volume detect must report an avatar inside it");
+            Assert.IsFalse(avatarSawVd, "an avatar is never told about a volume detect");
+            Assert.IsFalse(avatar.CollidingObj, "a volume detect is not an object contact");
+
+            m_physics.RemoveAvatar(avatar);
+            m_physics.RemovePrim(box);
+            m_physics.RemovePrim(vd);
+        }
+
         /// <summary>Simulate for about the given wall time; the scene's accumulator needs real time to pass.</summary>
         private void RunFor(int milliseconds)
         {

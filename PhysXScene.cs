@@ -55,7 +55,33 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         private readonly List<PhysXCharacter> m_characters = new List<PhysXCharacter>();
         private readonly List<PhysXPrim> m_prims = new List<PhysXPrim>();
         private readonly HashSet<PhysXPrim> m_activePrims = new HashSet<PhysXPrim>();
+        private readonly HashSet<PhysXPrim> m_subscribedPrims = new HashSet<PhysXPrim>();
+        private readonly Dictionary<IntPtr, PhysXPrim> m_actorPrims = new Dictionary<IntPtr, PhysXPrim>();
         private float m_gravity = -9.8f;
+
+        /// <summary>Native actor to prim, for query and contact results. Called under the scene lock.</summary>
+        internal void RegisterActor(IntPtr actor, PhysXPrim prim)
+        {
+            m_actorPrims[actor] = prim;
+        }
+
+        internal void UnregisterActor(IntPtr actor)
+        {
+            m_actorPrims.Remove(actor);
+        }
+
+        internal PhysXPrim FindPrim(IntPtr actor)
+        {
+            return m_actorPrims.TryGetValue(actor, out PhysXPrim prim) ? prim : null;
+        }
+
+        internal void SetPrimSubscribed(PhysXPrim prim, bool subscribed)
+        {
+            if (subscribed)
+                m_subscribedPrims.Add(prim);
+            else
+                m_subscribedPrims.Remove(prim);
+        }
 
         /// <summary>Dynamic prims are polled after every step; statics are not. Called under the scene lock.</summary>
         internal void SetPrimActive(PhysXPrim prim, bool active)
@@ -226,6 +252,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             lock (m_simLock)
             {
                 m_prims.Remove(prim);
+                m_subscribedPrims.Remove(prim);
                 prim.Release();
             }
         }
@@ -263,6 +290,14 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 {
                     foreach (PhysXPrim prim in m_activePrims)
                         prim.UpdateFromBody(steps * m_fixedStep);
+                }
+
+                if (steps > 0 && m_subscribedPrims.Count > 0)
+                {
+                    int elapsedMs = (int)(steps * m_fixedStep * 1000f);
+                    // Copy: a script's collision handler may unsubscribe.
+                    foreach (PhysXPrim prim in new List<PhysXPrim>(m_subscribedPrims))
+                        prim.SendCollisions(elapsedMs);
                 }
             }
 
@@ -340,6 +375,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                     foreach (PhysXPrim prim in m_prims)
                         prim.Release();
                     m_prims.Clear();
+                    m_subscribedPrims.Clear();
 
                     m_api.Dispose();
                     m_api = null;
