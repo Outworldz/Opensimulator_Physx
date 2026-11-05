@@ -875,10 +875,13 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             }
         }
 
+        private float m_collisionScore;
+
+        /// <summary>Contact reports since the estate tools last asked for top colliders.</summary>
         public override float CollisionScore
         {
-            get { return 0f; }
-            set { }
+            get { return m_collisionScore; }
+            set { m_collisionScore = value; }
         }
 
         public override Vector3 Acceleration

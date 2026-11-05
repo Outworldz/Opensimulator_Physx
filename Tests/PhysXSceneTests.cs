@@ -456,6 +456,11 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             Assert.IsTrue(vdSawFaller, "a volume detect reports a physical prim passing through");
             Assert.Less(faller.Position.Z, 21.5f, "the faller passes through the volume detect to the ground");
 
+            Dictionary<uint, float> top = m_physics.GetTopColliders();
+            Assert.IsTrue(top.ContainsKey(5000) && top[5000] > 0f, "the lower box, touching ground and box, is a top collider");
+            Assert.IsTrue(top.ContainsKey(5001), "the upper box is a top collider");
+            Assert.AreEqual(0, m_physics.GetTopColliders().Count, "scores restart after each report (no steps ran since)");
+
             foreach (PhysicsActor p in new[] { lower, upper, vd, faller })
                 m_physics.RemovePrim(p);
         }

@@ -89,6 +89,11 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             if ((prim0 == null && !ground0) || (prim1 == null && !ground1))
                 return;                 // an avatar's controller: avatars report their own contacts
 
+            if (prim0 != null)
+                prim0.CollisionScore += 1f;
+            if (prim1 != null)
+                prim1.CollisionScore += 1f;
+
             // PhysX's normal points from actor1 towards actor0.
             if (prim0 != null)
                 prim0.AddCollisionEvent(ground1 ? 0 : prim1.LocalID, new ContactPoint(position, -normal, depth, false));
@@ -448,9 +453,28 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             }
         }
 
+        /// <summary>
+        /// The 25 prims with the most contact reports since the last call,
+        /// for the estate Top Colliders list; the counts then start again.
+        /// </summary>
         public override Dictionary<uint, float> GetTopColliders()
         {
-            return new Dictionary<uint, float>();
+            Dictionary<uint, float> top = new Dictionary<uint, float>();
+            lock (m_simLock)
+            {
+                List<PhysXPrim> scored = new List<PhysXPrim>();
+                foreach (PhysXPrim prim in m_prims)
+                {
+                    if (prim.CollisionScore > 0f)
+                        scored.Add(prim);
+                }
+                scored.Sort((a, b) => b.CollisionScore.CompareTo(a.CollisionScore));
+                for (int i = 0; i < scored.Count && i < 25; i++)
+                    top[scored[i].LocalID] = scored[i].CollisionScore;
+                foreach (PhysXPrim prim in scored)
+                    prim.CollisionScore = 0f;
+            }
+            return top;
         }
 
         #endregion
