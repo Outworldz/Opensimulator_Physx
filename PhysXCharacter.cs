@@ -26,6 +26,8 @@
  */
 
 using System;
+using System.Reflection;
+using log4net;
 using OpenMetaverse;
 using OpenSim.Framework;
 using OpenSim.Region.PhysicsModules.SharedBase;
@@ -51,6 +53,17 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
         private const byte CollisionDown = 4;         // PxControllerCollisionFlags
 
+        // A grounded controller rests contactOffset above the surface, so the
+        // per-step downward probe must reach at least that far or contact
+        // flickers and the animator shows the avatar falling.
+        private const float GroundProbe = 0.08f;
+
+        // Steps without contact before IsColliding clears (0.2 s at 50 Hz),
+        // so a single missed probe does not start a fall animation.
+        private const int ContactGraceSteps = 10;
+
+        private static readonly ILog m_log = LogManager.GetLogger(MethodBase.GetCurrentMethod().DeclaringType);
+
         private readonly PhysXScene m_scene;
         private readonly PhysXApi m_api;
         private IntPtr m_controller;
@@ -65,6 +78,9 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         private bool m_collidingGround;
         private bool m_alwaysRun;
         private bool m_throttleUpdates;
+        private int m_stepsSinceContact = ContactGraceSteps;
+        private bool m_groundContact;                 // raw result of the last step's sweep
+        private bool m_loggedFirstLanding;
 
         // Collision event reporting, same scheme as ubOde: contacts accumulate
         // per step and are sent every m_eventSubscription ms; after the last
@@ -109,7 +125,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             }
             else
             {
-                if (m_collidingGround && m_verticalVelocity < 0f)
+                if (m_groundContact && m_verticalVelocity < 0f)
                     m_verticalVelocity = 0f;
                 m_verticalVelocity += gravity * dt;
                 if (m_verticalVelocity < TerminalVelocity)
@@ -121,22 +137,59 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 m_targetVelocity.Y * dt,
                 m_verticalVelocity * dt);
 
+            // Keep a grounded or falling avatar probing the floor every step,
+            // but never shorten an upward move (a jump).
+            if (!m_flying && m_verticalVelocity <= 0f && displacement.Z > -GroundProbe)
+                displacement.Z = -GroundProbe;
+
             byte flags = m_api.MoveCharacter(m_controller, displacement, dt);
-            m_collidingGround = (flags & CollisionDown) != 0;
-            m_isColliding = flags != 0;
-            if (m_collidingGround && m_verticalVelocity < 0f)
+            m_groundContact = (flags & CollisionDown) != 0;
+            if (flags != 0)
+                m_stepsSinceContact = 0;
+            else if (m_stepsSinceContact < ContactGraceSteps)
+                m_stepsSinceContact++;
+
+            // What the animator sees: contact held through the short grace period.
+            m_collidingGround = m_groundContact || (m_collidingGround && m_stepsSinceContact < ContactGraceSteps && !m_flying);
+            m_isColliding = m_stepsSinceContact < ContactGraceSteps;
+            if (m_groundContact && m_verticalVelocity < 0f)
                 m_verticalVelocity = 0f;
 
             Vector3 newPosition = m_api.GetCharacterPosition(m_controller);
-            m_velocity = (newPosition - m_position) / dt;
+            if ((newPosition - m_position).LengthSquared() > 25f)
+                m_log.WarnFormat("[PHYSX] {0} jumped {1} -> {2} in one step; disp {3}, flags {4}, flying {5}, target {6}",
+                    Name, m_position, newPosition, displacement, flags, m_flying, m_targetVelocity);
+
+            // Low-pass the reported velocity: the viewer extrapolates from it,
+            // and raw per-step deltas make flight look jerky.
+            Vector3 stepVelocity = (newPosition - m_position) / dt;
+            m_velocity = m_velocity * 0.6f + stepVelocity * 0.4f;
+            if (m_groundContact && !m_flying && m_velocity.Z < 0f)
+                m_velocity.Z = 0f;
             m_position = newPosition;
+
+            if (m_groundContact && !m_loggedFirstLanding)
+            {
+                m_loggedFirstLanding = true;
+                float terrain = m_scene.TerrainHeightAt(m_position.X, m_position.Y);
+                m_log.DebugFormat("[PHYSX] {0} landed: feet z={1:F2}, heightmap at ({2:F0},{3:F0}) = {4:F2}, difference {5:F2}",
+                    Name, m_position.Z - m_size.Z * 0.5f, m_position.X, m_position.Y, terrain, m_position.Z - m_size.Z * 0.5f - terrain);
+            }
 
             if (m_eventSubscription > 0)
             {
                 if (m_collidingGround)
                 {
+                    // Same convention as ubOde: the normal points from the avatar
+                    // into the ground and RelativeSpeed is the approach speed
+                    // (negative). ScenePresence negates the normal for the viewer's
+                    // foot plane and uses RelativeSpeed for fall damage.
                     Vector3 feet = new Vector3(m_position.X, m_position.Y, m_position.Z - m_size.Z * 0.5f);
-                    AddCollisionEvent(0, new ContactPoint(feet, Vector3.UnitZ, 0.01f));
+                    ContactPoint contact = new ContactPoint(feet, -Vector3.UnitZ, 0.01f)
+                    {
+                        RelativeSpeed = Math.Min(0f, stepVelocity.Z)
+                    };
+                    AddCollisionEvent(0, contact);
                 }
                 SendCollisions((int)(dt * 1000f));
             }
@@ -374,7 +427,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
         public override void AvatarJump(float forceZ)
         {
-            if (!m_flying && m_collidingGround && forceZ > 0f)
+            if (!m_flying && m_groundContact && forceZ > 0f)
                 m_verticalVelocity = forceZ * JumpVelocityScale;
         }
 

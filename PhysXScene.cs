@@ -69,6 +69,21 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         // Region water height; used for buoyancy and FloatOnWater, not a collider.
         private float m_waterLevel;
 
+        // Copy of the last heightmap, indexed [y * sizeX + x], for height lookups.
+        private float[] m_heightMap;
+        private int m_heightMapSizeX;
+        private int m_heightMapSizeY;
+
+        /// <summary>Terrain height at a world x,y from the last SetTerrain, or 0 if none.</summary>
+        internal float TerrainHeightAt(float x, float y)
+        {
+            if (m_heightMap == null)
+                return 0f;
+            int ix = (int)Math.Clamp(x, 0, m_heightMapSizeX - 1);
+            int iy = (int)Math.Clamp(y, 0, m_heightMapSizeY - 1);
+            return m_heightMap[iy * m_heightMapSizeX + ix];
+        }
+
         public PhysXScene(Scene pscene, IConfigSource psourceconfig, string pname, string pversion)
         {
             EngineType = pname;
@@ -227,11 +242,22 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             lock (m_simLock)
             {
                 scale = m_api.SetTerrain(heightMap, sizeX, sizeY);
+                m_heightMap = (float[])heightMap.Clone();
+                m_heightMapSizeX = sizeX;
+                m_heightMapSizeY = sizeY;
             }
 
             if (scale > 0f)
-                m_log.DebugFormat("[PHYSX] {0}: terrain {1}x{2} height field built, height scale {3} m",
-                    PhysicsSceneName, sizeX, sizeY, scale);
+            {
+                float min = float.MaxValue, max = float.MinValue;
+                for (int i = 0; i < sizeX * sizeY; i++)
+                {
+                    if (heightMap[i] < min) min = heightMap[i];
+                    if (heightMap[i] > max) max = heightMap[i];
+                }
+                m_log.DebugFormat("[PHYSX] {0}: terrain {1}x{2} height field built, height scale {3} m, heights {4:F2}..{5:F2}, centre {6:F2}",
+                    PhysicsSceneName, sizeX, sizeY, scale, min, max, TerrainHeightAt(sizeX / 2, sizeY / 2));
+            }
             else
                 m_log.ErrorFormat("[PHYSX] {0}: height field cooking failed", PhysicsSceneName);
         }
