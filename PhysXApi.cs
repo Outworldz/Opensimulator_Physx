@@ -48,6 +48,16 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
         private PxDefaultCpuDispatcher* m_dispatcher;
         private PxScene* m_scene;
+        private PxMaterial* m_defaultMaterial;
+
+        private PxHeightField* m_terrainHeightField;
+        private PxRigidStatic* m_terrainActor;
+
+        // PhysX height fields are Y-up in local space: local X = row, local Y =
+        // height, local Z = column. This +90 degree rotation about X maps local
+        // Y to world +Z and local Z to world -Y, so with the actor placed at
+        // y = sizeY - 1 the mapping is world x = row, world y = (sizeY-1) - column.
+        private static readonly PxQuat s_heightFieldRotation = PxQuat_new_3(0.70710678f, 0f, 0f, 0.70710678f);
 
         public bool IsValid { get { return m_scene != null; } }
 
@@ -71,6 +81,80 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             desc.cpuDispatcher = (PxCpuDispatcher*)m_dispatcher;
             desc.filterShader = get_default_simulation_filter_shader();
             m_scene = PxPhysics_createScene_mut(s_physics, &desc);
+
+            // static friction, dynamic friction, restitution
+            m_defaultMaterial = PxPhysics_createMaterial_mut(s_physics, 0.5f, 0.5f, 0.1f);
+        }
+
+        /// <summary>
+        /// Replace the terrain with a height field built from an OpenSim
+        /// heightmap indexed [y * sizeX + x]. Returns the height scale used.
+        /// </summary>
+        public float SetTerrain(float[] heightMap, int sizeX, int sizeY)
+        {
+            RemoveTerrain();
+
+            // S16 samples: pick the coarsest scale that still fits the tallest
+            // point, 1 cm for ordinary terrain and never worse than needed for
+            // the -100..4000 m range OpenSim allows.
+            float maxAbs = 1f;
+            for (int i = 0; i < heightMap.Length; i++)
+            {
+                float a = Math.Abs(heightMap[i]);
+                if (a > maxAbs)
+                    maxAbs = a;
+            }
+            float heightScale = Math.Max(0.01f, maxAbs / 32000f);
+            float invScale = 1f / heightScale;
+
+            PxHeightFieldSample[] samples = new PxHeightFieldSample[sizeX * sizeY];
+            for (int r = 0; r < sizeX; r++)
+            {
+                for (int c = 0; c < sizeY; c++)
+                {
+                    int y = sizeY - 1 - c;
+                    samples[r * sizeY + c].height = (short)Math.Round(heightMap[y * sizeX + r] * invScale);
+                }
+            }
+
+            fixed (PxHeightFieldSample* sp = samples)
+            {
+                PxHeightFieldDesc hfDesc = PxHeightFieldDesc_new();
+                hfDesc.nbRows = (uint)sizeX;
+                hfDesc.nbColumns = (uint)sizeY;
+                hfDesc.format = PxHeightFieldFormat.S16Tm;
+                hfDesc.samples.stride = (uint)sizeof(PxHeightFieldSample);
+                hfDesc.samples.data = sp;
+                m_terrainHeightField = phys_PxCreateHeightField(&hfDesc, PxPhysics_getPhysicsInsertionCallback_mut(s_physics));
+            }
+            if (m_terrainHeightField == null)
+                return 0f;
+
+            PxHeightFieldGeometry geom = PxHeightFieldGeometry_new(m_terrainHeightField, (PxMeshGeometryFlags)0, heightScale, 1f, 1f);
+            PxVec3 pos = PxVec3_new_3(0f, sizeY - 1, 0f);
+            PxQuat rot = s_heightFieldRotation;
+            PxTransform pose = PxTransform_new_5(&pos, &rot);
+            m_terrainActor = PxPhysics_createRigidStatic_mut(s_physics, &pose);
+            PxRigidActorExt_createExclusiveShape_1((PxRigidActor*)m_terrainActor, (PxGeometry*)&geom, m_defaultMaterial,
+                PxShapeFlags.SimulationShape | PxShapeFlags.SceneQueryShape);
+            PxScene_addActor_mut(m_scene, (PxActor*)m_terrainActor, null);
+
+            return heightScale;
+        }
+
+        public void RemoveTerrain()
+        {
+            if (m_terrainActor != null)
+            {
+                PxScene_removeActor_mut(m_scene, (PxActor*)m_terrainActor, true);
+                PxRigidActor_release_mut((PxRigidActor*)m_terrainActor);
+                m_terrainActor = null;
+            }
+            if (m_terrainHeightField != null)
+            {
+                PxHeightField_release_mut(m_terrainHeightField);
+                m_terrainHeightField = null;
+            }
         }
 
         /// <summary>
@@ -96,8 +180,14 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         {
             if (m_scene != null)
             {
+                RemoveTerrain();
                 PxScene_release_mut(m_scene);
                 m_scene = null;
+            }
+            if (m_defaultMaterial != null)
+            {
+                PxRefCounted_release_mut((PxRefCounted*)m_defaultMaterial);
+                m_defaultMaterial = null;
             }
             if (m_dispatcher != null)
             {

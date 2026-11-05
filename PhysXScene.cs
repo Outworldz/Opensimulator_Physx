@@ -168,6 +168,29 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
         public override void SetTerrain(float[] heightMap)
         {
+            if (m_api == null)
+                return;
+
+            int sizeX = (int)m_frameWorkScene.RegionInfo.RegionSizeX;
+            int sizeY = (int)m_frameWorkScene.RegionInfo.RegionSizeY;
+            if (heightMap == null || heightMap.Length < sizeX * sizeY)
+            {
+                m_log.ErrorFormat("[PHYSX] {0}: heightmap has {1} samples, region needs {2}x{3}",
+                    PhysicsSceneName, heightMap == null ? 0 : heightMap.Length, sizeX, sizeY);
+                return;
+            }
+
+            float scale;
+            lock (m_simLock)
+            {
+                scale = m_api.SetTerrain(heightMap, sizeX, sizeY);
+            }
+
+            if (scale > 0f)
+                m_log.DebugFormat("[PHYSX] {0}: terrain {1}x{2} height field built, height scale {3} m",
+                    PhysicsSceneName, sizeX, sizeY, scale);
+            else
+                m_log.ErrorFormat("[PHYSX] {0}: height field cooking failed", PhysicsSceneName);
         }
 
         public override void SetWaterLevel(float baseheight)
@@ -176,6 +199,13 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
         public override void DeleteTerrain()
         {
+            if (m_api == null)
+                return;
+
+            lock (m_simLock)
+            {
+                m_api.RemoveTerrain();
+            }
         }
 
         public override void Dispose()
