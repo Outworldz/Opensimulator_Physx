@@ -154,7 +154,9 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
         private bool WantsDynamic
         {
-            get { return m_isPhysical && !m_selected && !m_isPhantom && !m_isVolumeDetect; }
+            // Physical phantoms and volume detects move too, as in ubOde; their
+            // shapes decide what they touch.
+            get { return m_isPhysical && !m_selected; }
         }
 
         /// <summary>

@@ -747,6 +747,34 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
         }
 
         [Test]
+        public void PhysicalPhantomMovesAndTouchesOnlyTheLand()
+        {
+            float[] heights = new float[RegionSize * RegionSize];
+            for (int i = 0; i < heights.Length; i++)
+                heights[i] = 21f;
+            m_physics.SetTerrain(heights);
+
+            // A solid slab in the air: a physical phantom falls through it and lands on the terrain.
+            PhysicsActor slab = m_physics.AddPrimShape("slab/1", PrimitiveBaseShape.CreateBox(), new Vector3(60f, 60f, 24f),
+                new Vector3(4f, 4f, 0.5f), Quaternion.Identity, false, false, 0, 9400);
+            PhysicsActor ghost = m_physics.AddPrimShape("ghost/2", PrimitiveBaseShape.CreateBox(), new Vector3(60f, 60f, 28f),
+                new Vector3(0.5f, 0.5f, 0.5f), Quaternion.Identity, true, true, 0, 9401);
+            RunFor(2500);
+            Assert.AreEqual(21.25f, ghost.Position.Z, 0.1f, "a physical phantom passes through prims but rests on the land");
+
+            // The bird case: a physical phantom follows llMoveToTarget.
+            Vector3 target = new Vector3(63f, 62f, 25f);
+            ghost.PIDTarget = target;
+            ghost.PIDTau = 1f;
+            ghost.PIDActive = true;
+            RunFor(3000);
+            Assert.Less(Vector3.Distance(ghost.Position, target), 0.5f, "a physical phantom moves to its target");
+
+            m_physics.RemovePrim(ghost);
+            m_physics.RemovePrim(slab);
+        }
+
+        [Test]
         public void RayCastsHonourFiltersAndReportLocalIDs()
         {
             float[] heights = new float[RegionSize * RegionSize];

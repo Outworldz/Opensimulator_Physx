@@ -69,6 +69,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         public const uint QueryPhantom = 2;
         public const uint QueryVolumeDetect = 4;
         public const uint QueryAgent = 8;
+        // Simulation filter only: lets the filter shader tell land from prims.
+        public const uint CategoryTerrain = 16;
 
         public enum ShapeKind { Solid, Phantom, VolumeDetect }
 
@@ -99,11 +101,16 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
         /// <summary>
         /// Runs on a PhysX thread for every new pair, after the default shader
-        /// has filled pairFlags. Contact pairs also ask for touch reports.
+        /// has filled pairFlags. A phantom touches only the land, as a physical
+        /// phantom does in ubOde. Contact pairs also ask for touch reports.
         /// </summary>
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
         private static PxFilterFlags FilterShader(FilterShaderCallbackInfo* info)
         {
+            uint categories = info->filterData0.word0 | info->filterData1.word0;
+            if ((categories & QueryPhantom) != 0 && (categories & CategoryTerrain) == 0)
+                return PxFilterFlags.Suppress;
+
             ushort flags = (ushort)*info->pairFlags;
             if ((flags & PairSolveContact) != 0)
                 *info->pairFlags = (PxPairFlags)(flags | PairTouchFound | PairTouchPersists | PairTouchLost | PairContactPoints);
@@ -265,7 +272,11 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             PxShape* terrainShape = PxRigidActorExt_createExclusiveShape_1((PxRigidActor*)m_terrainActor, (PxGeometry*)&geom, m_defaultMaterial,
                 PxShapeFlags.SimulationShape | PxShapeFlags.SceneQueryShape);
             if (terrainShape != null)
+            {
                 SetShapeKind((IntPtr)terrainShape, ShapeKind.Solid);
+                PxFilterData sim = PxFilterData_new_2(CategoryTerrain, 0, 0, 0);
+                PxShape_setSimulationFilterData_mut(terrainShape, &sim);
+            }
             PxScene_addActor_mut(m_scene, (PxActor*)m_terrainActor, null);
 
             return heightScale;
@@ -357,9 +368,9 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         }
 
         /// <summary>
-        /// Make a shape solid, phantom (no contacts, found only by queries that
-        /// ask for phantoms) or a volume-detect trigger. Call before the shape
-        /// is attached to an actor.
+        /// Make a shape solid, phantom (touches only the land, found only by
+        /// queries that ask for phantoms) or a volume-detect trigger. Call
+        /// before the shape is attached to an actor.
         /// </summary>
         public void SetShapeKind(IntPtr shape, ShapeKind kind)
         {
@@ -368,8 +379,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             switch (kind)
             {
                 case ShapeKind.Phantom:
-                    PxShape_setFlag_mut(s, PxShapeFlag.SimulationShape, false);
-                    category = QueryPhantom;
+                    category = QueryPhantom;      // the filter shader keeps it off everything but land
                     break;
                 case ShapeKind.VolumeDetect:
                     // A shape may not be both a simulation shape and a trigger.
@@ -383,6 +393,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             }
             PxFilterData fd = PxFilterData_new_2(category, 0, 0, 0);
             PxShape_setQueryFilterData_mut(s, &fd);
+            PxShape_setSimulationFilterData_mut(s, &fd);
         }
 
         // PhysX capsules lie along local X; this turns X into world Z.
@@ -488,7 +499,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             if (actor == null)
                 return IntPtr.Zero;
             AttachShape((IntPtr)actor, shape, Vector3.Zero, Quaternion.Identity);
-            PxRigidBodyExt_setMassAndUpdateInertia_1((PxRigidBody*)actor, mass, null, false);
+            // Trigger shapes count too: a physical volume detect has no others.
+            PxRigidBodyExt_setMassAndUpdateInertia_1((PxRigidBody*)actor, mass, null, true);
             PxRigidBody_setMaxDepenetrationVelocity_mut((PxRigidBody*)actor, 5f);
             PxScene_addActor_mut(m_scene, (PxActor*)actor, null);
             return (IntPtr)actor;
@@ -605,7 +617,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
         public void SetBodyMass(IntPtr body, float mass)
         {
-            PxRigidBodyExt_setMassAndUpdateInertia_1((PxRigidBody*)body, mass, null, false);
+            PxRigidBodyExt_setMassAndUpdateInertia_1((PxRigidBody*)body, mass, null, true);
         }
 
         /// <summary>
