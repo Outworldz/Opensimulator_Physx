@@ -54,7 +54,17 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         private IMesher m_mesher;
         private readonly List<PhysXCharacter> m_characters = new List<PhysXCharacter>();
         private readonly List<PhysXPrim> m_prims = new List<PhysXPrim>();
+        private readonly HashSet<PhysXPrim> m_activePrims = new HashSet<PhysXPrim>();
         private float m_gravity = -9.8f;
+
+        /// <summary>Dynamic prims are polled after every step; statics are not. Called under the scene lock.</summary>
+        internal void SetPrimActive(PhysXPrim prim, bool active)
+        {
+            if (active)
+                m_activePrims.Add(prim);
+            else
+                m_activePrims.Remove(prim);
+        }
 
         /// <summary>Taken for every native call outside Simulate.</summary>
         internal object SimLock { get { return m_simLock; } }
@@ -247,6 +257,12 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                     m_api.Step(m_fixedStep);
                     m_stepTime -= m_fixedStep;
                     steps++;
+                }
+
+                if (steps > 0 && m_activePrims.Count > 0)
+                {
+                    foreach (PhysXPrim prim in m_activePrims)
+                        prim.UpdateFromBody(steps * m_fixedStep);
                 }
             }
 

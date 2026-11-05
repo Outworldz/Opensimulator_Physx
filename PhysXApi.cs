@@ -259,10 +259,82 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             return (IntPtr)actor;
         }
 
+        /// <summary>
+        /// Create a dynamic body with one shape (convex, box or sphere; PhysX
+        /// forbids triangle meshes on dynamics), set its mass and add it.
+        /// </summary>
+        public IntPtr CreateDynamicActor(Vector3 position, Quaternion rotation, IntPtr shape, float mass)
+        {
+            PxTransform pose = ToTransform(position, rotation);
+            PxRigidDynamic* actor = PxPhysics_createRigidDynamic_mut(s_physics, &pose);
+            if (actor == null)
+                return IntPtr.Zero;
+            PxRigidActor_attachShape_mut((PxRigidActor*)actor, (PxShape*)shape);
+            PxRigidBodyExt_setMassAndUpdateInertia_1((PxRigidBody*)actor, mass, null, false);
+            PxRigidBody_setMaxDepenetrationVelocity_mut((PxRigidBody*)actor, 5f);
+            PxScene_addActor_mut(m_scene, (PxActor*)actor, null);
+            return (IntPtr)actor;
+        }
+
         public void SetActorPose(IntPtr actor, Vector3 position, Quaternion rotation)
         {
             PxTransform pose = ToTransform(position, rotation);
             PxRigidActor_setGlobalPose_mut((PxRigidActor*)actor, &pose, true);
+        }
+
+        public void GetActorPose(IntPtr actor, out Vector3 position, out Quaternion rotation)
+        {
+            PxTransform pose = PxRigidActor_getGlobalPose((PxRigidActor*)actor);
+            position = new Vector3(pose.p.x, pose.p.y, pose.p.z);
+            rotation = new Quaternion(pose.q.x, pose.q.y, pose.q.z, pose.q.w);
+        }
+
+        public void GetBodyVelocities(IntPtr body, out Vector3 linear, out Vector3 angular)
+        {
+            PxVec3 v = PxRigidBody_getLinearVelocity((PxRigidBody*)body);
+            PxVec3 w = PxRigidBody_getAngularVelocity((PxRigidBody*)body);
+            linear = new Vector3(v.x, v.y, v.z);
+            angular = new Vector3(w.x, w.y, w.z);
+        }
+
+        public void SetBodyLinearVelocity(IntPtr body, Vector3 velocity)
+        {
+            PxVec3 v = PxVec3_new_3(velocity.X, velocity.Y, velocity.Z);
+            PxRigidDynamic_setLinearVelocity_mut((PxRigidDynamic*)body, &v, true);
+        }
+
+        public void SetBodyAngularVelocity(IntPtr body, Vector3 velocity)
+        {
+            PxVec3 v = PxVec3_new_3(velocity.X, velocity.Y, velocity.Z);
+            PxRigidDynamic_setAngularVelocity_mut((PxRigidDynamic*)body, &v, true);
+        }
+
+        public bool IsBodySleeping(IntPtr body)
+        {
+            return PxRigidDynamic_isSleeping((PxRigidDynamic*)body);
+        }
+
+        public void WakeBody(IntPtr body)
+        {
+            PxRigidDynamic_wakeUp_mut((PxRigidDynamic*)body);
+        }
+
+        /// <summary>Apply a force (N) or, with impulse, an instantaneous impulse (N s).</summary>
+        public void AddBodyForce(IntPtr body, Vector3 force, bool impulse)
+        {
+            PxVec3 f = PxVec3_new_3(force.X, force.Y, force.Z);
+            PxRigidBody_addForce_mut((PxRigidBody*)body, &f, impulse ? PxForceMode.Impulse : PxForceMode.Force, true);
+        }
+
+        public void AddBodyTorque(IntPtr body, Vector3 torque, bool impulse)
+        {
+            PxVec3 t = PxVec3_new_3(torque.X, torque.Y, torque.Z);
+            PxRigidBody_addTorque_mut((PxRigidBody*)body, &t, impulse ? PxForceMode.Impulse : PxForceMode.Force, true);
+        }
+
+        public void SetBodyMass(IntPtr body, float mass)
+        {
+            PxRigidBodyExt_setMassAndUpdateInertia_1((PxRigidBody*)body, mass, null, false);
         }
 
         public void ReplaceActorShape(IntPtr actor, IntPtr oldShape, IntPtr newShape)

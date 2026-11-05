@@ -35,19 +35,33 @@ using OpenSim.Region.PhysicsModules.SharedBase;
 namespace OpenSim.Region.PhysicsModule.PhysX
 {
     /// <summary>
-    /// A prim. At this stage every prim is a static PhysX actor carrying one
-    /// shape from PhysXShapes; IsPhysical is remembered but not acted on.
-    /// Changes are applied directly under the scene's simulation lock.
+    /// A prim: a static PhysX actor, or a dynamic body (convex hull) while it
+    /// is physical, unselected and not phantom. Each step the scene asks a
+    /// dynamic prim to read back its pose and velocities and report movement
+    /// to the scene presence. Changes are applied directly under the scene's
+    /// simulation lock.
     /// </summary>
     public class PhysXPrim : PhysicsActor
     {
         private static readonly ILog m_log = LogManager.GetLogger(MethodBase.GetCurrentMethod().DeclaringType);
+
+        // Movement smaller than this is reported as stopped (ubOde's thresholds).
+        private const float PositionErrorMoving = 0.005f;
+        private const float PositionErrorStopped = 0.01f;
+        private const float AngleErrorMoving = 0.0005f;
+        private const float AngleErrorStopped = 0.001f;
 
         private readonly PhysXScene m_scene;
         private readonly PhysXApi m_api;
 
         private IntPtr m_actor;
         private IntPtr m_shape;
+        private bool m_isDynamic;
+
+        private Vector3 m_velocity;
+        private Vector3 m_rotationalVelocity;
+        private Vector3 m_acceleration;
+        private bool m_zeroFlag = true;
 
         private PrimitiveBaseShape m_pbs;
         private Vector3 m_position;
@@ -80,27 +94,131 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             m_shapeType = shapeType;
             m_baseLocalID = localID;
 
-            BuildShape();
-            if (m_shape != IntPtr.Zero)
-                m_actor = m_api.CreateStaticActor(m_position, m_orientation, m_shape);
+            BuildActor();
         }
 
         public bool IsValid { get { return m_actor != IntPtr.Zero; } }
 
-        /// <summary>Called under the scene lock.</summary>
-        private void BuildShape()
-        {
-            IntPtr newShape = PhysXShapes.Build(m_api, m_scene.Mesher, Name, m_pbs, m_size, m_shapeType == 2, out string kind);
-            m_log.DebugFormat("[PHYSX] {0}: {1} {2}", Name, kind, m_size);
+        internal bool IsDynamic { get { return m_isDynamic; } }
 
-            if (m_actor != IntPtr.Zero)
-                m_api.ReplaceActorShape(m_actor, m_shape, newShape);
-            m_api.ReleaseShape(m_shape);
-            m_shape = newShape;
+        private bool WantsDynamic
+        {
+            get { return m_isPhysical && !m_selected && !m_isPhantom && !m_isVolumeDetect; }
+        }
+
+        /// <summary>
+        /// (Re)create the actor and its shape for the current state. Called
+        /// under the scene lock. Dynamic bodies need a convex shape.
+        /// </summary>
+        private void BuildActor()
+        {
+            Release();
+
+            m_isDynamic = WantsDynamic;
+            bool convex = m_isDynamic || m_shapeType == 2;
+            m_shape = PhysXShapes.Build(m_api, m_scene.Mesher, Name, m_pbs, m_size, convex, out string kind);
+            if (m_shape == IntPtr.Zero)
+                return;
+
+            if (m_isDynamic)
+            {
+                m_actor = m_api.CreateDynamicActor(m_position, m_orientation, m_shape, Mass);
+                if (m_actor != IntPtr.Zero)
+                {
+                    if (m_velocity != Vector3.Zero)
+                        m_api.SetBodyLinearVelocity(m_actor, m_velocity);
+                    if (m_rotationalVelocity != Vector3.Zero)
+                        m_api.SetBodyAngularVelocity(m_actor, m_rotationalVelocity);
+                    m_zeroFlag = false;
+                    m_scene.SetPrimActive(this, true);
+                }
+            }
+            else
+            {
+                m_actor = m_api.CreateStaticActor(m_position, m_orientation, m_shape);
+                m_velocity = Vector3.Zero;
+                m_rotationalVelocity = Vector3.Zero;
+                m_acceleration = Vector3.Zero;
+                m_zeroFlag = true;
+            }
+            m_log.DebugFormat("[PHYSX] {0}: {1} {2} {3}", Name, m_isDynamic ? "dynamic" : "static", kind, m_size);
+        }
+
+        /// <summary>
+        /// After a simulation step: read the body back and tell the scene
+        /// presence when it moved. Called under the scene lock.
+        /// </summary>
+        internal void UpdateFromBody(float dt)
+        {
+            if (!m_isDynamic || m_actor == IntPtr.Zero)
+                return;
+
+            bool sleeping = m_api.IsBodySleeping(m_actor);
+            if (sleeping && m_zeroFlag)
+                return;
+
+            m_api.GetActorPose(m_actor, out Vector3 pos, out Quaternion rot);
+
+            // Out of the simulation range: stop the body where it is and let the scene decide.
+            if (pos.Z < Constants.MinSimulationHeight || pos.Z > Constants.MaxSimulationHeight)
+            {
+                pos.Z = Math.Clamp(pos.Z, Constants.MinSimulationHeight, Constants.MaxSimulationHeight);
+                m_position = pos;
+                m_velocity = Vector3.Zero;
+                m_rotationalVelocity = Vector3.Zero;
+                m_api.SetBodyLinearVelocity(m_actor, Vector3.Zero);
+                m_api.SetBodyAngularVelocity(m_actor, Vector3.Zero);
+                m_api.SetActorPose(m_actor, m_position, m_orientation);
+                m_zeroFlag = true;
+                base.RequestPhysicsterseUpdate();
+                base.RaiseOutOfBounds(m_position);
+                return;
+            }
+
+            bool wasZero = m_zeroFlag;
+            if (sleeping)
+            {
+                m_zeroFlag = true;
+            }
+            else
+            {
+                float posError = m_zeroFlag ? PositionErrorStopped : PositionErrorMoving;
+                float angError = m_zeroFlag ? AngleErrorStopped : AngleErrorMoving;
+                Vector3 dpos = pos - m_position;
+                bool moved = Math.Abs(dpos.X) > posError || Math.Abs(dpos.Y) > posError || Math.Abs(dpos.Z) > posError
+                    || Math.Abs(rot.X - m_orientation.X) > angError || Math.Abs(rot.Y - m_orientation.Y) > angError
+                    || Math.Abs(rot.Z - m_orientation.Z) > angError || Math.Abs(rot.W - m_orientation.W) > angError;
+                m_zeroFlag = !moved;
+            }
+
+            if (m_zeroFlag)
+            {
+                m_velocity = Vector3.Zero;
+                m_rotationalVelocity = Vector3.Zero;
+                m_acceleration = Vector3.Zero;
+                if (!wasZero)
+                {
+                    // One last update so the viewer sees the object settle.
+                    m_position = pos;
+                    m_orientation = rot;
+                    base.RequestPhysicsterseUpdate();
+                }
+                return;
+            }
+
+            m_api.GetBodyVelocities(m_actor, out Vector3 linear, out Vector3 angular);
+            m_acceleration = (linear - m_velocity) / dt;
+            m_velocity = linear;
+            m_rotationalVelocity = angular;
+            m_position = pos;
+            m_orientation = rot;
+            base.RequestPhysicsterseUpdate();
         }
 
         internal void Release()
         {
+            if (m_isDynamic)
+                m_scene.SetPrimActive(this, false);
             if (m_actor != IntPtr.Zero)
             {
                 m_api.RemoveActor(m_actor);     // releases exclusive shapes with the actor
@@ -112,6 +230,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 m_api.ReleaseShape(m_shape);
                 m_shape = IntPtr.Zero;
             }
+            m_isDynamic = false;
         }
 
         #region PhysicsActor
@@ -122,7 +241,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             set { }
         }
 
-        public override bool Stopped { get { return true; } }
+        public override bool Stopped { get { return m_zeroFlag; } }
 
         public override Vector3 Size
         {
@@ -134,7 +253,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 lock (m_scene.SimLock)
                 {
                     m_size = value;
-                    BuildShape();
+                    BuildActor();
                 }
             }
         }
@@ -146,7 +265,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 lock (m_scene.SimLock)
                 {
                     m_pbs = value;
-                    BuildShape();
+                    BuildActor();
                 }
             }
         }
@@ -155,7 +274,17 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
         public override bool Selected
         {
-            set { m_selected = value; }
+            set
+            {
+                if (value == m_selected)
+                    return;
+                lock (m_scene.SimLock)
+                {
+                    m_selected = value;
+                    if (m_isDynamic != WantsDynamic)
+                        BuildActor();
+                }
+            }
         }
 
         public override void CrossingFailure() { }
@@ -174,7 +303,11 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 {
                     m_position = value;
                     if (m_actor != IntPtr.Zero)
+                    {
                         m_api.SetActorPose(m_actor, m_position, m_orientation);
+                        if (m_isDynamic)
+                            m_api.WakeBody(m_actor);
+                    }
                 }
             }
         }
@@ -202,7 +335,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
         public override float Mass
         {
-            get { return m_density * m_size.X * m_size.Y * m_size.Z; }
+            get { return Math.Max(0.01f, m_density * m_size.X * m_size.Y * m_size.Z); }
         }
 
         public override Vector3 Force
@@ -224,13 +357,23 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
         public override void SetVolumeDetect(int param)
         {
-            m_isVolumeDetect = param != 0;
+            IsVolumeDtc = param != 0;
         }
 
         public override bool IsVolumeDtc
         {
             get { return m_isVolumeDetect; }
-            set { m_isVolumeDetect = value; }
+            set
+            {
+                if (value == m_isVolumeDetect)
+                    return;
+                lock (m_scene.SimLock)
+                {
+                    m_isVolumeDetect = value;
+                    if (m_isDynamic != WantsDynamic)
+                        BuildActor();
+                }
+            }
         }
 
         public override Vector3 GeometricCenter { get { return m_position; } }
@@ -238,8 +381,21 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
         public override Vector3 Velocity
         {
-            get { return Vector3.Zero; }
-            set { }
+            get { return m_zeroFlag ? Vector3.Zero : m_velocity; }
+            set
+            {
+                if (!value.IsFinite())
+                    return;
+                lock (m_scene.SimLock)
+                {
+                    m_velocity = value;
+                    if (m_isDynamic && m_actor != IntPtr.Zero)
+                    {
+                        m_api.SetBodyLinearVelocity(m_actor, value);
+                        m_zeroFlag = false;
+                    }
+                }
+            }
         }
 
         public override Vector3 Torque
@@ -256,20 +412,40 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
         public override Vector3 Acceleration
         {
-            get { return Vector3.Zero; }
+            get { return m_acceleration; }
             set { }
         }
 
         public override bool IsPhysical
         {
             get { return m_isPhysical; }
-            set { m_isPhysical = value; }
+            set
+            {
+                if (value == m_isPhysical)
+                    return;
+                lock (m_scene.SimLock)
+                {
+                    m_isPhysical = value;
+                    if (m_isDynamic != WantsDynamic)
+                        BuildActor();
+                }
+            }
         }
 
         public override bool Phantom
         {
             get { return m_isPhantom; }
-            set { m_isPhantom = value; }
+            set
+            {
+                if (value == m_isPhantom)
+                    return;
+                lock (m_scene.SimLock)
+                {
+                    m_isPhantom = value;
+                    if (m_isDynamic != WantsDynamic)
+                        BuildActor();
+                }
+            }
         }
 
         public override byte PhysicsShapeType
@@ -282,7 +458,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 lock (m_scene.SimLock)
                 {
                     m_shapeType = value;
-                    BuildShape();
+                    BuildActor();
                 }
             }
         }
@@ -325,13 +501,26 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
         public override Vector3 RotationalVelocity
         {
-            get { return Vector3.Zero; }
-            set { }
+            get { return m_zeroFlag ? Vector3.Zero : m_rotationalVelocity; }
+            set
+            {
+                if (!value.IsFinite())
+                    return;
+                lock (m_scene.SimLock)
+                {
+                    m_rotationalVelocity = value;
+                    if (m_isDynamic && m_actor != IntPtr.Zero)
+                    {
+                        m_api.SetBodyAngularVelocity(m_actor, value);
+                        m_zeroFlag = false;
+                    }
+                }
+            }
         }
 
         public override bool Kinematic
         {
-            get { return false; }
+            get { return !m_isDynamic; }
             set { }
         }
 
@@ -344,7 +533,17 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         public override float Density
         {
             get { return m_density; }
-            set { if (value > 0f) m_density = value; }
+            set
+            {
+                if (value <= 0f || value == m_density)
+                    return;
+                lock (m_scene.SimLock)
+                {
+                    m_density = value;
+                    if (m_isDynamic && m_actor != IntPtr.Zero)
+                        m_api.SetBodyMass(m_actor, Mass);
+                }
+            }
         }
 
         public override float GravModifier
@@ -390,10 +589,41 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         public override float APIDStrength { set { } }
         public override float APIDDamping { set { } }
 
-        public override void AddForce(Vector3 force, bool pushforce) { }
+        /// <summary>pushforce is a continuing force; otherwise the scene means an impulse, as in ubOde.</summary>
+        public override void AddForce(Vector3 force, bool pushforce)
+        {
+            if (!force.IsFinite())
+                return;
+            lock (m_scene.SimLock)
+            {
+                if (m_isDynamic && m_actor != IntPtr.Zero)
+                {
+                    m_api.AddBodyForce(m_actor, force, !pushforce);
+                    m_zeroFlag = false;
+                }
+            }
+        }
+
         public override void AvatarJump(float forceZ) { }
-        public override void AddAngularForce(Vector3 force, bool pushforce) { }
-        public override void SetMomentum(Vector3 momentum) { }
+
+        public override void AddAngularForce(Vector3 force, bool pushforce)
+        {
+            if (!force.IsFinite())
+                return;
+            lock (m_scene.SimLock)
+            {
+                if (m_isDynamic && m_actor != IntPtr.Zero)
+                {
+                    m_api.AddBodyTorque(m_actor, force, false);
+                    m_zeroFlag = false;
+                }
+            }
+        }
+
+        public override void SetMomentum(Vector3 momentum)
+        {
+            Velocity = momentum;
+        }
 
         public override void SubscribeEvents(int ms) { }
         public override void UnSubscribeEvents() { }

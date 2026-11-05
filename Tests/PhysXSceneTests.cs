@@ -282,6 +282,46 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             m_physics.RemovePrim(meshed);
         }
 
+        [Test]
+        public void PhysicalBoxFallsRestsAndFreezesWhenSelected()
+        {
+            float[] heights = new float[RegionSize * RegionSize];
+            for (int i = 0; i < heights.Length; i++)
+                heights[i] = 21f;
+            m_physics.SetTerrain(heights);
+
+            PhysicsActor box = m_physics.AddPrimShape("drop/1", PrimitiveBaseShape.CreateBox(), new Vector3(128f, 128f, 30f),
+                new Vector3(1f, 1f, 1f), Quaternion.Identity, true, false, 0, 2000);
+            Assert.IsInstanceOf<PhysXPrim>(box);
+
+            int updates = 0;
+            float lowestVelocity = 0f;
+            box.OnRequestTerseUpdate += () => { updates++; lowestVelocity = Math.Min(lowestVelocity, box.Velocity.Z); };
+
+            RunFor(600);
+            Assert.Greater(updates, 3, "a falling body must report movement");
+            Assert.Less(lowestVelocity, -2f, "velocity must be reported while falling");
+            Assert.Less(box.Position.Z, 30f);
+
+            RunFor(3000);
+            Assert.AreEqual(21.5f, box.Position.Z, 0.08f, "a 1 m physical box must rest on the terrain");
+            Assert.IsTrue(box.Stopped, "a resting body is Stopped");
+            Assert.AreEqual(Vector3.Zero, box.Velocity);
+
+            // Select it (the viewer's edit): it becomes static and can be placed in the air without falling.
+            box.Selected = true;
+            box.Position = new Vector3(128f, 128f, 40f);
+            RunFor(600);
+            Assert.AreEqual(40f, box.Position.Z, 0.01f, "a selected physical prim does not fall");
+
+            // Deselect: it falls again.
+            box.Selected = false;
+            RunFor(3000);
+            Assert.AreEqual(21.5f, box.Position.Z, 0.08f, "after deselect the prim falls back to the ground");
+
+            m_physics.RemovePrim(box);
+        }
+
         /// <summary>Simulate for about the given wall time; the scene's accumulator needs real time to pass.</summary>
         private void RunFor(int milliseconds)
         {
