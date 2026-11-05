@@ -61,6 +61,9 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         private double m_lastFrame;
         private int m_frameCount;
 
+        // Region water height; used for buoyancy and FloatOnWater, not a collider.
+        private float m_waterLevel;
+
         public PhysXScene(Scene pscene, IConfigSource psourceconfig, string pname, string pversion)
         {
             EngineType = pname;
@@ -195,6 +198,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
         public override void SetWaterLevel(float baseheight)
         {
+            m_waterLevel = baseheight;
+            m_log.DebugFormat("[PHYSX] {0}: water level {1} m", PhysicsSceneName, m_waterLevel);
         }
 
         public override void DeleteTerrain()
