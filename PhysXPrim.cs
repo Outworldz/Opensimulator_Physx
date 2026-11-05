@@ -108,6 +108,14 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
         private PhysXDynamics m_vehicle;
 
+        // A non-physical prim that a script moves becomes kinematic, so it
+        // pushes bodies and carries avatars (the InWorldz KinematicManager
+        // idea); it turns static again after this many idle steps.
+        private const int KinematicIdleSteps = 50;
+        private bool m_isKinematic;
+        private bool m_wantKinematic;
+        private int m_kinematicIdle;
+
         // OpenSim material numbers to friction and restitution, ubOde's table.
         private static readonly float[,] s_materialTable =
         {
@@ -191,6 +199,18 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                     m_scene.SetPrimActive(this, true);
                 }
             }
+            else if (m_wantKinematic && !m_selected)
+            {
+                m_actor = m_api.CreateKinematicActor(m_position, m_orientation, m_shape);
+                m_isKinematic = m_actor != IntPtr.Zero;
+                if (m_isKinematic)
+                    m_scene.SetPrimKinematic(this, true);
+                m_kinematicIdle = 0;
+                m_velocity = Vector3.Zero;
+                m_rotationalVelocity = Vector3.Zero;
+                m_acceleration = Vector3.Zero;
+                m_zeroFlag = true;
+            }
             else
             {
                 m_actor = m_api.CreateStaticActor(m_position, m_orientation, m_shape);
@@ -207,7 +227,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 if (m_isDynamic && m_children.Count > 0)
                     m_api.SetBodyMass(m_actor, TotalMass);
             }
-            m_log.DebugFormat("[PHYSX] {0}: {1} {2} {3}{4}", Name, m_isDynamic ? "dynamic" : "static", kind, m_size,
+            m_log.DebugFormat("[PHYSX] {0}: {1} {2} {3}{4}", Name, m_isDynamic ? "dynamic" : m_isKinematic ? "kinematic" : "static", kind, m_size,
                 m_children.Count > 0 ? " + " + m_children.Count + " linked" : "");
         }
 
@@ -277,6 +297,39 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 m_api.AddBodyForce(m_actor, force, false);
             if (m_constantTorque != Vector3.Zero)
                 m_api.AddBodyTorque(m_actor, m_constantTorque, false);
+        }
+
+        /// <summary>
+        /// A static, unselected root moved by a script turns kinematic so the
+        /// move is a sweep, not a teleport; a kinematic one gets a new target.
+        /// Returns true when the move was handled. Called under the scene lock.
+        /// </summary>
+        private bool MoveKinematic()
+        {
+            if (m_parent != null || m_isDynamic || m_selected || m_actor == IntPtr.Zero)
+                return false;
+            if (!m_isKinematic)
+            {
+                m_wantKinematic = true;
+                BuildActor();
+                if (!m_isKinematic)
+                    return false;
+            }
+            m_kinematicIdle = 0;
+            m_api.SetKinematicTarget(m_actor, m_position, m_orientation);
+            return true;
+        }
+
+        /// <summary>After each frame: an idle kinematic prim turns static again. Called under the scene lock.</summary>
+        internal void KinematicTick(int steps)
+        {
+            if (!m_isKinematic)
+                return;
+            m_kinematicIdle += steps;
+            if (m_kinematicIdle < KinematicIdleSteps)
+                return;
+            m_wantKinematic = false;
+            BuildActor();
         }
 
         /// <summary>
@@ -475,6 +528,11 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         {
             if (m_isDynamic)
                 m_scene.SetPrimActive(this, false);
+            if (m_isKinematic)
+            {
+                m_scene.SetPrimKinematic(this, false);
+                m_isKinematic = false;
+            }
             if (m_actor != IntPtr.Zero)
             {
                 m_scene.UnregisterActor(m_actor);
@@ -574,7 +632,9 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 lock (m_scene.SimLock)
                 {
                     m_selected = value;
-                    if (m_parent == null && m_isDynamic != WantsDynamic)
+                    if (value && m_isKinematic)
+                        m_wantKinematic = false;
+                    if (m_parent == null && (m_isDynamic != WantsDynamic || (value && m_isKinematic)))
                         BuildActor();
                 }
             }
@@ -679,7 +739,11 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                             m_api.SetShapeLocalPose(m_shape, m_localPos, m_localRot);
                         return;
                     }
+                    if (!m_isDynamic && value == m_position)
+                        return;         // not a move: never turn a prim kinematic for it
                     m_position = value;
+                    if (MoveKinematic())
+                        return;
                     if (m_actor != IntPtr.Zero)
                     {
                         m_api.SetActorPose(m_actor, m_position, m_orientation);
@@ -712,7 +776,11 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                             m_api.SetShapeLocalPose(m_shape, m_localPos, m_localRot);
                         return;
                     }
+                    if (!m_isDynamic && value == m_orientation)
+                        return;
                     m_orientation = value;
+                    if (MoveKinematic())
+                        return;
                     if (m_actor != IntPtr.Zero)
                         m_api.SetActorPose(m_actor, m_position, m_orientation);
                 }

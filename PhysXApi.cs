@@ -490,6 +490,31 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             return (IntPtr)actor;
         }
 
+        /// <summary>
+        /// A body moved only by SetKinematicTarget: it pushes dynamics and
+        /// carries character controllers, which a teleported static cannot.
+        /// The kinematic flag is set before the shape goes on, since triangle
+        /// meshes are only allowed on kinematic, not simulated, bodies.
+        /// </summary>
+        public IntPtr CreateKinematicActor(Vector3 position, Quaternion rotation, IntPtr shape)
+        {
+            PxTransform pose = ToTransform(position, rotation);
+            PxRigidDynamic* actor = PxPhysics_createRigidDynamic_mut(s_physics, &pose);
+            if (actor == null)
+                return IntPtr.Zero;
+            PxRigidBody_setRigidBodyFlag_mut((PxRigidBody*)actor, PxRigidBodyFlag.Kinematic, true);
+            AttachShape((IntPtr)actor, shape, Vector3.Zero, Quaternion.Identity);
+            PxScene_addActor_mut(m_scene, (PxActor*)actor, null);
+            return (IntPtr)actor;
+        }
+
+        /// <summary>Where a kinematic body should be at the end of the next step.</summary>
+        public void SetKinematicTarget(IntPtr actor, Vector3 position, Quaternion rotation)
+        {
+            PxTransform pose = ToTransform(position, rotation);
+            PxRigidDynamic_setKinematicTarget_mut((PxRigidDynamic*)actor, &pose);
+        }
+
         public void SetActorPose(IntPtr actor, Vector3 position, Quaternion rotation)
         {
             PxTransform pose = ToTransform(position, rotation);

@@ -717,6 +717,52 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             m_physics.RemoveAvatar(avatar);
         }
 
+        [Test]
+        public void AvatarRidesAScriptMovedPlatform()
+        {
+            float[] heights = new float[RegionSize * RegionSize];
+            for (int i = 0; i < heights.Length; i++)
+                heights[i] = 21f;
+            m_physics.SetTerrain(heights);
+            Vector3 size = new Vector3(0.45f, 0.6f, 1.8f);
+
+            // A non-physical lift: 4x4x0.5, top at 22.25.
+            PhysicsActor lift = m_physics.AddPrimShape("lift/1", PrimitiveBaseShape.CreateBox(), new Vector3(128f, 128f, 22f),
+                new Vector3(4f, 4f, 0.5f), Quaternion.Identity, false, false, 0, 9200);
+            PhysicsActor avatar = m_physics.AddAvatar("Rider", new Vector3(128f, 128f, 24f), Vector3.Zero, size, false);
+            RunFor(1500);
+            Assert.AreEqual(22.25f + size.Z / 2f, avatar.Position.Z, 0.12f, "standing on the lift");
+
+            // A script raises it 4 m over 2 s, a step per frame, then sideways 3 m.
+            Vector3 p = lift.Position;
+            for (int i = 0; i < 100; i++)
+            {
+                p.Z += 0.04f;
+                lift.Position = p;
+                Thread.Sleep(20);
+                m_physics.Simulate(0.02f);
+            }
+            for (int i = 0; i < 100; i++)
+            {
+                p.X += 0.03f;
+                lift.Position = p;
+                Thread.Sleep(20);
+                m_physics.Simulate(0.02f);
+            }
+            RunFor(500);
+
+            Assert.AreEqual(26.25f + size.Z / 2f, avatar.Position.Z, 0.15f, "the avatar rose with the lift instead of falling through it");
+            Assert.AreEqual(131f, avatar.Position.X, 0.3f, "the avatar was carried sideways with the lift");
+            Assert.IsTrue(avatar.CollidingGround);
+
+            // Idle for over a second: the lift turns static again and still holds the avatar.
+            RunFor(1500);
+            Assert.AreEqual(26.25f + size.Z / 2f, avatar.Position.Z, 0.15f, "still standing once the lift is static again");
+
+            m_physics.RemoveAvatar(avatar);
+            m_physics.RemovePrim(lift);
+        }
+
         /// <summary>Simulate for about the given wall time; the scene's accumulator needs real time to pass.</summary>
         private void RunFor(int milliseconds)
         {

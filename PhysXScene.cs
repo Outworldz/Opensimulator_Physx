@@ -56,6 +56,16 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         private readonly List<PhysXPrim> m_prims = new List<PhysXPrim>();
         private readonly HashSet<PhysXPrim> m_activePrims = new HashSet<PhysXPrim>();
         private readonly HashSet<PhysXPrim> m_subscribedPrims = new HashSet<PhysXPrim>();
+        private readonly HashSet<PhysXPrim> m_kinematicPrims = new HashSet<PhysXPrim>();
+
+        /// <summary>Kinematic prims are watched so they can turn static again when idle. Called under the scene lock.</summary>
+        internal void SetPrimKinematic(PhysXPrim prim, bool kinematic)
+        {
+            if (kinematic)
+                m_kinematicPrims.Add(prim);
+            else
+                m_kinematicPrims.Remove(prim);
+        }
         private readonly Dictionary<IntPtr, PhysXPrim> m_actorPrims = new Dictionary<IntPtr, PhysXPrim>();
         private float m_gravity = -9.8f;
 
@@ -360,6 +370,13 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
                 if (steps > 0)
                     ReportTriggerPairs();
+
+                if (steps > 0 && m_kinematicPrims.Count > 0)
+                {
+                    // Copy: an idle prim leaves the set as it turns static.
+                    foreach (PhysXPrim prim in new List<PhysXPrim>(m_kinematicPrims))
+                        prim.KinematicTick(steps);
+                }
 
                 if (steps > 0 && m_subscribedPrims.Count > 0)
                 {

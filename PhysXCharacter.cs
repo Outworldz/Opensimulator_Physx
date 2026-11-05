@@ -81,6 +81,13 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         private int m_stepsSinceContact = ContactGraceSteps;
         private bool m_groundContact;                 // raw result of the last step's sweep
         private bool m_collidingObj;
+
+        // Riding: the prim under the feet and where it was last step. PhysX
+        // controllers ride moving objects only through a C++ behaviour
+        // callback the C binding cannot provide, so, as in InWorldz's
+        // CharacterRideOnBehavior, the platform's own motion is added to ours.
+        private PhysXPrim m_standingOn;
+        private Vector3 m_standingOnLast;
         private readonly IntPtr[] m_overlapHits = new IntPtr[32];
         private bool m_loggedFirstLanding;
 
@@ -146,6 +153,16 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             // but never shorten an upward move (a jump).
             if (!m_flying && m_verticalVelocity <= 0f && displacement.Z > -GroundProbe)
                 displacement.Z = -GroundProbe;
+
+            // Carried by a moving platform (after the probe, so a rising lift is not cancelled).
+            if (m_standingOn != null && m_groundContact && !m_flying)
+            {
+                Vector3 now = m_standingOn.Position;
+                Vector3 carry = now - m_standingOnLast;
+                m_standingOnLast = now;
+                if (carry.LengthSquared() < 4f)   // ignore teleports of the platform
+                    displacement += carry;
+            }
 
             byte flags = m_api.MoveCharacter(m_controller, displacement, dt);
             m_groundContact = (flags & CollisionDown) != 0;
@@ -217,6 +234,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             float feetZ = m_position.Z - m_size.Z * 0.5f;
             bool onObject = m_groundContact && feetZ - m_scene.TerrainHeightAt(m_position.X, m_position.Y) > 0.2f;
             bool touchedSolid = false;
+            PhysXPrim standingOn = null;
 
             for (int i = 0; i < count; i++)
             {
@@ -240,6 +258,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 }
 
                 touchedSolid = true;
+                if (below && standingOn == null)
+                    standingOn = prim;
                 if (m_eventSubscription > 0)
                     AddCollisionEvent(prim.LocalID, contact);
                 ContactPoint reverse = contact;
@@ -248,6 +268,12 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             }
 
             m_collidingObj = touchedSolid;
+            if (standingOn != m_standingOn)
+            {
+                m_standingOn = standingOn;
+                if (standingOn != null)
+                    m_standingOnLast = standingOn.Position;
+            }
             return onObject && touchedSolid;
         }
 
