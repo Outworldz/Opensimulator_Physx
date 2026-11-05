@@ -84,10 +84,12 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
             m_config = source;
 
+            // PhysX only needs triangles from the mesher and cooks its own hulls,
+            // so either full mesher works.
             string mesher = config.GetString("meshing", string.Empty);
-            if (string.IsNullOrEmpty(mesher) || !mesher.Equals("ubODEMeshmerizer"))
+            if (!mesher.Equals("Meshmerizer") && !mesher.Equals("ubODEMeshmerizer"))
             {
-                m_log.Error("[PHYSX] Opensim.ini meshing option must be set to \"ubODEMeshmerizer\"");
+                m_log.Error("[PHYSX] Opensim.ini meshing option must be set to \"Meshmerizer\" or \"ubODEMeshmerizer\"");
             }
 
             string nativePath = GetNativePath();

@@ -36,8 +36,9 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 {
     /// <summary>
     /// Turns a prim's shape into a PhysX shape: a native box or sphere when
-    /// the prim is a plain one, otherwise the ubODE mesher's triangle mesh
-    /// (or convex hull when asked). The plain-shape test is ubOde's.
+    /// the prim is a plain one, otherwise the region mesher's triangle mesh,
+    /// or a convex hull PhysX cooks from its vertices. The plain-shape test
+    /// is ubOde's.
     /// </summary>
     internal static class PhysXShapes
     {

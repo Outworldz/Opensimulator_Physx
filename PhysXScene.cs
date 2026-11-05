@@ -160,7 +160,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         /// <summary>Taken for every native call outside Simulate.</summary>
         internal object SimLock { get { return m_simLock; } }
 
-        /// <summary>The region's mesher (ubODEMeshmerizer), available after RegionLoaded.</summary>
+        /// <summary>The region's mesher (Meshmerizer or ubODEMeshmerizer), available after RegionLoaded.</summary>
         internal IMesher Mesher { get { return m_mesher; } }
 
         // Fixed step, matching ubOde's 50 Hz. Half a step of slack avoids

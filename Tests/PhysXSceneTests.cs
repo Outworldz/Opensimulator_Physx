@@ -35,6 +35,7 @@ using OpenSim.Framework;
 using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Region.Framework.Scenes;
 using OpenSim.Region.PhysicsModule.ubODEMeshing;
+using BulletMeshmerizer = OpenSim.Region.PhysicsModule.Meshing.Meshmerizer;
 using OpenSim.Region.PhysicsModules.SharedBase;
 
 namespace OpenSim.Region.PhysicsModule.PhysX.Tests
@@ -772,6 +773,63 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
 
             m_physics.RemovePrim(ghost);
             m_physics.RemovePrim(slab);
+        }
+
+        [Test]
+        public void BulletMeshmerizerMeshesAHollowTube()
+        {
+            // Rebuild the scene on the Meshmerizer (the mesher Bullet uses).
+            m_physics.Dispose();
+            IConfigSource config = new IniConfigSource();
+            IConfig startup = config.AddConfig("Startup");
+            startup.Set("physics", "PhysX");
+            startup.Set("meshing", "Meshmerizer");
+            RegionInfo info = new RegionInfo();
+            info.RegionName = "PhysXMeshmerizerRegion";
+            info.RegionSizeX = info.RegionSizeY = RegionSize;
+            info.RegionSizeZ = Constants.RegionHeight;
+            Scene scene = new Scene(info);
+            INonSharedRegionModule mesher = new BulletMeshmerizer();
+            mesher.Initialise(config);
+            mesher.AddRegion(scene);
+            mesher.RegionLoaded(scene);
+            m_physics = new PhysXScene(scene, config, "PhysX", "test");
+            m_physics.RegionLoaded();
+
+            float[] heights = new float[RegionSize * RegionSize];
+            for (int i = 0; i < heights.Length; i++)
+                heights[i] = 21f;
+            m_physics.SetTerrain(heights);
+
+            // A wide, 90% hollow tube: an avatar dropped into the middle falls
+            // through the hole to the ground, so the hole is really there.
+            // (PrimitiveBaseShape.CreateCylinder is a square swept round a circle,
+            // so build the viewer's upright cylinder by hand.)
+            PrimitiveBaseShape tube = PrimitiveBaseShape.CreateBox();
+            tube.ProfileShape = ProfileShape.Circle;
+            tube.ProfileHollow = 45000;
+            IMesh probe = ((IMesher)mesher).CreateMesh("probe", tube, new Vector3(6f, 6f, 2f), (float)LevelOfDetail.High, true, false, true);
+            Assert.IsNotNull(probe, "the Meshmerizer meshes a hollow tube");
+            probe.getIndexListAsPtrToIntArray(out IntPtr _, out int _, out int probeIndices);
+            Assert.Greater(probeIndices, 36, "with more than a box's triangles");
+
+            PhysicsActor ring = m_physics.AddPrimShape("tube/1", tube, new Vector3(128f, 128f, 22f),
+                new Vector3(6f, 6f, 2f), Quaternion.Identity, false, false, 0, 9500);
+            Assert.IsInstanceOf<PhysXPrim>(ring);
+            Vector3 size = new Vector3(0.45f, 0.6f, 1.8f);
+            PhysicsActor avatar = m_physics.AddAvatar("Diver", new Vector3(128f, 128f, 26f), Vector3.Zero, size, false);
+
+            // A hollow physical prim gets a convex hull and comes to rest.
+            PhysicsActor drum = m_physics.AddPrimShape("drum/2", tube, new Vector3(140f, 128f, 26f),
+                new Vector3(1f, 1f, 1f), Quaternion.Identity, true, false, 0, 9501);
+            RunFor(2500);
+
+            Assert.AreEqual(21f + size.Z / 2f, avatar.Position.Z, 0.12f, "the avatar falls through the tube's hole to the ground");
+            Assert.AreEqual(21.5f, drum.Position.Z, 0.15f, "a hollow physical prim rests on the ground");
+
+            m_physics.RemoveAvatar(avatar);
+            m_physics.RemovePrim(ring);
+            m_physics.RemovePrim(drum);
         }
 
         [Test]
