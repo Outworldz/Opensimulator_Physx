@@ -475,7 +475,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
 
             // A dumbbell: root and child 1 m cubes 3 m apart, linked by a long thin bar, all physical.
             PhysicsActor root = m_physics.AddPrimShape("root/1", PrimitiveBaseShape.CreateBox(), new Vector3(128f, 128f, 30f),
-                new Vector3(1f, 1f, 1f), Quaternion.Identity, true, false, 0, 6000);
+                new Vector3(0.4f, 0.4f, 0.4f), Quaternion.Identity, true, false, 0, 6000);
             PhysicsActor bar = m_physics.AddPrimShape("bar/2", PrimitiveBaseShape.CreateBox(), new Vector3(129.5f, 128f, 30f),
                 new Vector3(2f, 0.2f, 0.2f), Quaternion.Identity, true, false, 0, 6001);
             PhysicsActor end = m_physics.AddPrimShape("end/3", PrimitiveBaseShape.CreateBox(), new Vector3(131f, 128f, 30f),
@@ -771,8 +771,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
                 heights[i] = 21f;
             m_physics.SetTerrain(heights);
 
-            PhysicsActor ball = m_physics.AddPrimShape("ball/1", PrimitiveBaseShape.CreateSphere(), new Vector3(122f, 128f, 21.5f),
-                new Vector3(1f, 1f, 1f), Quaternion.Identity, true, false, 0, 6000);
+            PhysicsActor ball = m_physics.AddPrimShape("ball/1", PrimitiveBaseShape.CreateSphere(), new Vector3(122f, 128f, 21.2f),
+                new Vector3(0.4f, 0.4f, 0.4f), Quaternion.Identity, true, false, 0, 6000);
             Vector3 size = new Vector3(0.45f, 0.6f, 1.8f);
             PhysicsActor avatar = m_physics.AddAvatar("Pusher", new Vector3(120f, 128f, 22f), Vector3.Zero, size, false);
             RunFor(1000);
@@ -784,6 +784,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
 
             Assert.Greater(ball.Position.X, 124f, "walking into a physical ball must roll it away");
             Assert.Greater(ball.Position.X, avatar.Position.X, "the ball stays ahead of the avatar");
+            Assert.AreEqual(21f + size.Z / 2f, avatar.Position.Z, 0.15f, "the avatar must push the ball, not climb onto it");
 
             m_physics.RemoveAvatar(avatar);
             m_physics.RemovePrim(ball);

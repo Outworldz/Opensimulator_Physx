@@ -43,6 +43,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX
     {
         private const float CapsuleRadius = 0.25f;
         private const float StepOffset = 0.3f;
+        // While pushing a body the controller must not step up onto it.
+        private const float PushingStepOffset = 0.02f;
         private const float SlopeLimit = 0.707f;      // cos 45 degrees
         private const float TerminalVelocity = -50f;
 
@@ -87,6 +89,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         // callback the C binding cannot provide, so, as in InWorldz's
         // CharacterRideOnBehavior, the platform's own motion is added to ours.
         private PhysXPrim m_standingOn;
+        private bool m_pushing;
+        private bool m_lowStep;
         private Vector3 m_standingOnLast;
         private readonly IntPtr[] m_overlapHits = new IntPtr[32];
         private bool m_loggedFirstLanding;
@@ -164,6 +168,12 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                     displacement += carry;
             }
 
+            if (m_pushing != m_lowStep)
+            {
+                m_lowStep = m_pushing;
+                m_api.SetCharacterStepOffset(m_controller, m_lowStep ? PushingStepOffset : StepOffset);
+            }
+
             byte flags = m_api.MoveCharacter(m_controller, displacement, dt);
             m_groundContact = (flags & CollisionDown) != 0;
             if (flags != 0)
@@ -234,6 +244,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             float feetZ = m_position.Z - m_size.Z * 0.5f;
             bool onObject = m_groundContact && feetZ - m_scene.TerrainHeightAt(m_position.X, m_position.Y) > 0.2f;
             bool touchedSolid = false;
+            bool pushing = false;
             PhysXPrim standingOn = null;
 
             for (int i = 0; i < count; i++)
@@ -258,15 +269,22 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 }
 
                 touchedSolid = true;
-                if (below && standingOn == null)
-                    standingOn = prim;
-                if (!below && !m_flying)
+
+                // A dynamic prim whose centre is above the feet is beside the
+                // avatar, not underfoot, even when small enough to look "below":
+                // walking into it pushes it along at up to walking speed.
+                if (prim.IsDynamic && prim.Position.Z > feetZ && !m_flying)
                 {
-                    // Walking into a body pushes it along at up to walking speed.
-                    float speed = Vector3.Dot(new Vector3(m_targetVelocity.X, m_targetVelocity.Y, 0f), normal);
+                    Vector3 away = -Vector3.Normalize(new Vector3(toAvatar.X, toAvatar.Y, 0f) + new Vector3(0f, 0f, 0.0001f));
+                    float speed = Vector3.Dot(new Vector3(m_targetVelocity.X, m_targetVelocity.Y, 0f), away);
                     if (speed > 0f)
-                        prim.PushedByAvatar(normal, speed, Mass, dt);
+                    {
+                        pushing = true;
+                        prim.PushedByAvatar(away, speed, Mass, dt);
+                    }
                 }
+                else if (below && standingOn == null)
+                    standingOn = prim;
                 if (m_eventSubscription > 0)
                     AddCollisionEvent(prim.LocalID, contact);
                 ContactPoint reverse = contact;
@@ -275,6 +293,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             }
 
             m_collidingObj = touchedSolid;
+            m_pushing = pushing;
             if (standingOn != m_standingOn)
             {
                 m_standingOn = standingOn;

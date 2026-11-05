@@ -696,6 +696,12 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             }
         }
 
+        /// <summary>The highest ledge the controller steps up onto by itself.</summary>
+        public void SetCharacterStepOffset(IntPtr handle, float stepOffset)
+        {
+            PxController_setStepOffset_mut((PxController*)handle, stepOffset);
+        }
+
         /// <summary>The kinematic actor PhysX moves for a controller, as seen in query results.</summary>
         public IntPtr GetCharacterActor(IntPtr handle)
         {
