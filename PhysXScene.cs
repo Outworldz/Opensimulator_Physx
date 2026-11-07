@@ -211,7 +211,14 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             {
                 m_fixedStep = physicsconfig.GetFloat("FixedTimeStep", m_fixedStep);
                 gravity.Z = physicsconfig.GetFloat("Gravity", gravity.Z);
-                workerThreads = (uint)physicsconfig.GetInt("WorkerThreads", (int)workerThreads);
+                // A plain cast turned -1 into 4294967295 threads. 0 is valid: PhysX then runs the step's tasks
+                // on the thread that calls simulate.
+                int wanted = physicsconfig.GetInt("WorkerThreads", (int)workerThreads);
+                int clamped = Math.Clamp(wanted, 0, Environment.ProcessorCount);
+                if (clamped != wanted)
+                    m_log.WarnFormat("[PHYSX] {0}: WorkerThreads {1} is out of range 0..{2}, using {3}",
+                        PhysicsSceneName, wanted, Environment.ProcessorCount, clamped);
+                workerThreads = (uint)clamped;
             }
             m_halfStep = m_fixedStep * 0.5f;
             m_gravity = gravity.Z;

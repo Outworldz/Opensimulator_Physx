@@ -103,6 +103,63 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             Assert.Greater(simulated, 0f, "Simulate should report time simulated after 60 ms of wall time");
         }
 
+        [TestCase(-1)]
+        [TestCase(0)]
+        [TestCase(int.MaxValue)]
+        public void WorkerThreadsOutOfRangeStillBuildsAScene(int workerThreads)
+        {
+            // -1 used to become 4294967295 threads through a plain uint cast
+            IConfigSource config = new IniConfigSource();
+            config.AddConfig("Startup").Set("meshing", "ubODEMeshmerizer");
+            config.AddConfig("PhysX").Set("WorkerThreads", workerThreads);
+
+            RegionInfo info = new RegionInfo();
+            info.RegionName = "PhysXThreadsRegion";
+            info.RegionSizeX = info.RegionSizeY = RegionSize;
+            info.RegionSizeZ = Constants.RegionHeight;
+            Scene scene = new Scene(info);
+            INonSharedRegionModule mesher = new ubMeshmerizer();
+            mesher.Initialise(config);
+            mesher.AddRegion(scene);
+            mesher.RegionLoaded(scene);
+
+            PhysXScene physics = new PhysXScene(scene, config, "PhysX", "test");
+            try
+            {
+                physics.RegionLoaded();
+                Thread.Sleep(60);
+                Assert.Greater(physics.Simulate(0.05f), 0f, "the scene must step with WorkerThreads = " + workerThreads);
+            }
+            finally
+            {
+                physics.Dispose();
+            }
+        }
+
+        [Test]
+        public void FastFallingBallsDoNotPassThroughTheLand()
+        {
+            // Without CCD a quarter of 1000 balls dropped from 40 m went through: whether a ball was caught
+            // depended on where its last step before the land ended. Different heights cover those cases.
+            float[] heights = new float[RegionSize * RegionSize];
+            for (int i = 0; i < heights.Length; i++)
+                heights[i] = 21f;
+            m_physics.SetTerrain(heights);
+
+            var balls = new List<PhysicsActor>();
+            for (int i = 0; i < 50; i++)
+                balls.Add(m_physics.AddPrimShape("ball/" + i, PrimitiveBaseShape.CreateSphere(),
+                    new Vector3(100f + 2f * (i % 10), 100f + 2f * (i / 10), 60f + 0.37f * i),
+                    new Vector3(0.5f, 0.5f, 0.5f), Quaternion.Identity, true, false, 0, (uint)(3000 + i)));
+
+            RunFor(5000);
+            for (int i = 0; i < balls.Count; i++)
+                Assert.Greater(balls[i].Position.Z, 20.5f, "ball " + i + " fell through the land");
+
+            foreach (PhysicsActor ball in balls)
+                m_physics.RemovePrim(ball);
+        }
+
         [Test]
         public void TerrainBuildsForFlatHeightmap()
         {

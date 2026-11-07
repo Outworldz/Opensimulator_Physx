@@ -502,6 +502,10 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             // Trigger shapes count too: a physical volume detect has no others.
             PxRigidBodyExt_setMassAndUpdateInertia_1((PxRigidBody*)actor, mass, null, true);
             PxRigidBody_setMaxDepenetrationVelocity_mut((PxRigidBody*)actor, 5f);
+            // A 0.5 m ball dropped from 40 m moves 0.38 m a step when it reaches the land and could pass the
+            // height field between two steps (a quarter of 1000 did). Speculative CCD widens the contact
+            // search by the body's speed, so it is caught.
+            PxRigidBody_setRigidBodyFlag_mut((PxRigidBody*)actor, PxRigidBodyFlag.EnableSpeculativeCcd, true);
             PxScene_addActor_mut(m_scene, (PxActor*)actor, null);
             return (IntPtr)actor;
         }
