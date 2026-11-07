@@ -204,7 +204,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             m_frameWorkScene = pscene;
 
             Vector3 gravity = new Vector3(0f, 0f, -9.8f);
-            uint workerThreads = 1;
+            uint workerThreads = 0;  // 0 = step on the region's own thread; beat 1 in every benchmark
 
             IConfig physicsconfig = m_config.Configs["PhysX"];
             if (physicsconfig != null)
