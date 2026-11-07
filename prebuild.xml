@@ -1,0 +1,38 @@
+<?xml version="1.0" ?>
+<!-- PhysX 5 physics engine for OpenSim. Clone or copy this repo to addon-modules/PhysX; OpenSim's prebuild.xml
+     includes addon-modules/*/prebuild*.xml. Tests/ is left out of the build: run it with NUnit 3 (see README.md). -->
+<Project frameworkVersion="v4_6" name="OpenSim.Region.PhysicsModule.PhysX" path="addon-modules/PhysX" type="Library">
+  <Configuration name="Debug">
+    <Options>
+      <OutputPath>../../bin/</OutputPath>
+      <AllowUnsafe>true</AllowUnsafe>
+    </Options>
+  </Configuration>
+  <Configuration name="Release">
+    <Options>
+      <OutputPath>../../bin/</OutputPath>
+      <AllowUnsafe>true</AllowUnsafe>
+    </Options>
+  </Configuration>
+
+  <ReferencePath>../../bin/</ReferencePath>
+  <Reference name="OpenMetaverse" path="../../bin/"/>
+  <Reference name="OpenMetaverseTypes" path="../../bin/"/>
+  <Reference name="Nini" path="../../bin/"/>
+
+  <Reference name="OpenSim.Framework"/>
+  <Reference name="OpenSim.Framework.Console"/>
+  <Reference name="OpenSim.Region.Framework"/>
+  <Reference name="OpenSim.Region.PhysicsModules.SharedBase"/>
+  <Reference name="Mono.Addins" path="../../bin/"/>
+  <Reference name="MagicPhysX.dll" path="../../bin/"/>
+  <Reference name="log4net" path="../../bin/"/>
+
+  <Files>
+    <Match pattern="*.cs" recurse="true">
+      <Exclude name="obj" pattern="obj"/>
+      <Exclude name="Tests" pattern="Tests"/>
+      <Exclude name="files for bin dir" pattern="files for bin dir"/>
+    </Match>
+  </Files>
+</Project>
