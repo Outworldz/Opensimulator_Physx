@@ -174,7 +174,10 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             ReleaseActor();
 
             m_isDynamic = WantsDynamic;
-            bool convex = m_isDynamic || m_shapeType == 2;
+            // Only a moving body is a convex hull. A still one keeps its full mesh even when set to
+            // Convex Hull, as in Bullet (BSShapeCollection.CreateGeomMeshOrHull): one hull around a whole
+            // mesh left avatars standing on air above fly_island1_ground_0 in Outworldz Welcome.
+            bool convex = m_isDynamic;
             m_shape = PhysXShapes.Build(m_api, m_scene.Mesher, Name, m_pbs, m_size, convex, out string kind);
             if (m_shape == IntPtr.Zero)
                 return;
@@ -275,7 +278,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         /// <summary>Build this child's shape onto the root's actor. Called under the scene lock.</summary>
         private void AttachTo(PhysXPrim root, bool convex, PhysXApi.ShapeKind kind)
         {
-            m_shape = PhysXShapes.Build(m_api, m_scene.Mesher, Name, m_pbs, m_size, convex || m_shapeType == 2, out string built);
+            m_shape = PhysXShapes.Build(m_api, m_scene.Mesher, Name, m_pbs, m_size, convex, out string built);
             if (m_shape == IntPtr.Zero)
                 return;
             if (built == PhysXShapes.MeshFailed)
