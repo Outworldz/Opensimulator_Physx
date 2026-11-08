@@ -119,6 +119,12 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 m_triggerPairs.Remove((triggerActor, otherActor));
         }
 
+        /// <summary>A volume detect turned solid or phantom: nothing is inside it any more.</summary>
+        internal void ForgetTriggerPairs(IntPtr triggerActor)
+        {
+            m_triggerPairs.RemoveWhere(pair => pair.Item1 == triggerActor);
+        }
+
         private void ReportTriggerPairs()
         {
             if (m_triggerPairs.Count == 0)

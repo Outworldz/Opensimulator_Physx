@@ -369,27 +369,29 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
         /// <summary>
         /// Make a shape solid, phantom (touches only the land, found only by
-        /// queries that ask for phantoms) or a volume-detect trigger. Call
-        /// before the shape is attached to an actor.
+        /// queries that ask for phantoms) or a volume-detect trigger. Works on a
+        /// new shape or one already attached; for an attached one call
+        /// ResetFiltering afterwards so its pairs are filtered again.
         /// </summary>
         public void SetShapeKind(IntPtr shape, ShapeKind kind)
         {
             PxShape* s = (PxShape*)shape;
             uint category;
-            switch (kind)
+            // A shape may not be both a simulation shape and a trigger, so the flag
+            // being turned off goes first.
+            if (kind == ShapeKind.VolumeDetect)
             {
-                case ShapeKind.Phantom:
-                    category = QueryPhantom;      // the filter shader keeps it off everything but land
-                    break;
-                case ShapeKind.VolumeDetect:
-                    // A shape may not be both a simulation shape and a trigger.
-                    PxShape_setFlag_mut(s, PxShapeFlag.SimulationShape, false);
-                    PxShape_setFlag_mut(s, PxShapeFlag.TriggerShape, true);
-                    category = QueryVolumeDetect;
-                    break;
-                default:
-                    category = QuerySolid;
-                    break;
+                PxShape_setFlag_mut(s, PxShapeFlag.SimulationShape, false);
+                PxShape_setFlag_mut(s, PxShapeFlag.TriggerShape, true);
+                category = QueryVolumeDetect;
+            }
+            else
+            {
+                PxShape_setFlag_mut(s, PxShapeFlag.TriggerShape, false);
+                PxShape_setFlag_mut(s, PxShapeFlag.SimulationShape, true);
+                category = kind == ShapeKind.Phantom
+                    ? QueryPhantom          // the filter shader keeps it off everything but land
+                    : QuerySolid;
             }
             PxFilterData fd = PxFilterData_new_2(category, 0, 0, 0);
             PxShape_setQueryFilterData_mut(s, &fd);
@@ -629,6 +631,12 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         /// reference to the actor, so releasing the actor frees the shape. The
         /// shape pointer stays valid while it is attached.
         /// </summary>
+        /// <summary>Run the filter shader again for every pair of an actor whose shapes changed kind.</summary>
+        public void ResetFiltering(IntPtr actor)
+        {
+            PxScene_resetFiltering_mut(m_scene, (PxActor*)actor);
+        }
+
         public void AttachShape(IntPtr actor, IntPtr shape, Vector3 localPosition, Quaternion localRotation)
         {
             if (localPosition != Vector3.Zero || localRotation != Quaternion.Identity)

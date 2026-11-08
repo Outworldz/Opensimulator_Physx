@@ -179,9 +179,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             if (m_shape == IntPtr.Zero)
                 return;
 
-            PhysXApi.ShapeKind shapeKind = m_isVolumeDetect ? PhysXApi.ShapeKind.VolumeDetect
-                : m_isPhantom ? PhysXApi.ShapeKind.Phantom
-                : PhysXApi.ShapeKind.Solid;
+            PhysXApi.ShapeKind shapeKind = ShapeKind;
             m_api.SetShapeKind(m_shape, shapeKind);
             m_api.SetShapeMaterial(m_shape, m_friction, m_restitution);
             m_frictionFactor = 1f;
@@ -233,6 +231,43 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             }
             m_log.DebugFormat("[PHYSX] {0}: {1} {2} {3}{4}", Name, m_isDynamic ? "dynamic" : m_isKinematic ? "kinematic" : "static", kind, m_size,
                 m_children.Count > 0 ? " + " + m_children.Count + " linked" : "");
+        }
+
+        private PhysXApi.ShapeKind ShapeKind
+        {
+            get
+            {
+                return m_isVolumeDetect ? PhysXApi.ShapeKind.VolumeDetect
+                    : m_isPhantom ? PhysXApi.ShapeKind.Phantom
+                    : PhysXApi.ShapeKind.Solid;
+            }
+        }
+
+        /// <summary>
+        /// Phantom or volume detect changed. A static or kinematic actor keeps its
+        /// shapes and only their flags change, as in ubOde, where this costs nothing:
+        /// a script that resets and turns llVolumeDetect off and on again in a loop
+        /// made every toggle remesh and rebuild the object. Volume detect also
+        /// implies phantom, so most toggles change nothing at all. A dynamic body is
+        /// rebuilt, since its mass comes from its shapes. Called under the scene lock.
+        /// </summary>
+        private void ChangeShapeKind(PhysXApi.ShapeKind before)
+        {
+            PhysXApi.ShapeKind after = ShapeKind;
+            if (after == before)
+                return;
+            if (m_actor == IntPtr.Zero || m_shape == IntPtr.Zero || m_isDynamic)
+            {
+                BuildActor();
+                return;
+            }
+            m_api.SetShapeKind(m_shape, after);
+            foreach (PhysXPrim child in m_children)
+                if (child.m_shape != IntPtr.Zero)
+                    m_api.SetShapeKind(child.m_shape, after);
+            m_api.ResetFiltering(m_actor);
+            if (before == PhysXApi.ShapeKind.VolumeDetect)
+                m_scene.ForgetTriggerPairs(m_actor);
         }
 
         /// <summary>Build this child's shape onto the root's actor. Called under the scene lock.</summary>
@@ -927,9 +962,10 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                     return;
                 lock (m_scene.SimLock)
                 {
+                    PhysXApi.ShapeKind before = ShapeKind;
                     m_isVolumeDetect = value;
                     if (m_parent == null)
-                        BuildActor();      // shape flags change as well
+                        ChangeShapeKind(before);
                 }
             }
         }
@@ -1013,9 +1049,10 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                     return;
                 lock (m_scene.SimLock)
                 {
+                    PhysXApi.ShapeKind before = ShapeKind;
                     m_isPhantom = value;
                     if (m_parent == null)
-                        BuildActor();      // shape flags change as well
+                        ChangeShapeKind(before);
                 }
             }
         }
