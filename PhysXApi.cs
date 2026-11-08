@@ -332,7 +332,10 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
             triangleCount = (int)PxTriangleMesh_getNbTriangles(mesh);
             PxMeshScale scale = PxMeshScale_new();
-            PxTriangleMeshGeometry geom = PxTriangleMeshGeometry_new(mesh, &scale, (PxMeshGeometryFlags)0);
+            // Double-sided, as Bullet and ODE triangle meshes are. One-sided, an avatar collided only with the
+            // front of a triangle, and fell through a mesh ground whose faces were exported pointing down
+            // (fly_island1_ground_0, Outworldz Welcome). 2 = PxMeshGeometryFlag::eDOUBLE_SIDED.
+            PxTriangleMeshGeometry geom = PxTriangleMeshGeometry_new(mesh, &scale, (PxMeshGeometryFlags)2);
             IntPtr shape = CreateShape((PxGeometry*)&geom);
             // The shape holds its own reference to the mesh.
             PxTriangleMesh_release_mut(mesh);
