@@ -178,6 +178,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             m_shape = PhysXShapes.Build(m_api, m_scene.Mesher, Name, m_pbs, m_size, convex, out string kind);
             if (m_shape == IntPtr.Zero)
                 return;
+            if (kind == PhysXShapes.MeshFailed)
+                RequestMeshAsset();
 
             PhysXApi.ShapeKind shapeKind = ShapeKind;
             m_api.SetShapeKind(m_shape, shapeKind);
@@ -273,12 +275,60 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         /// <summary>Build this child's shape onto the root's actor. Called under the scene lock.</summary>
         private void AttachTo(PhysXPrim root, bool convex, PhysXApi.ShapeKind kind)
         {
-            m_shape = PhysXShapes.Build(m_api, m_scene.Mesher, Name, m_pbs, m_size, convex || m_shapeType == 2, out _);
+            m_shape = PhysXShapes.Build(m_api, m_scene.Mesher, Name, m_pbs, m_size, convex || m_shapeType == 2, out string built);
             if (m_shape == IntPtr.Zero)
                 return;
+            if (built == PhysXShapes.MeshFailed)
+                RequestMeshAsset();
             m_api.SetShapeKind(m_shape, kind);
             m_api.SetShapeMaterial(m_shape, m_friction, m_restitution);
             m_api.AttachShape(root.m_actor, m_shape, m_localPos, m_localRot);
+        }
+
+        // The mesh or sculpt asset already asked for, so a mesh that stays bad is asked for once
+        private UUID m_meshAssetRequested = UUID.Zero;
+        private bool m_released;
+
+        /// <summary>
+        /// The Meshmerizer meshes a mesh or sculpt only from SculptData, and nothing
+        /// loads that for it: BulletSim fetches the asset itself (BSShapes), PhysX did
+        /// not, so such a prim stayed the box around it. A wall with a doorway was a
+        /// solid block, and avatars landing inside a 103 m island's box fell through.
+        /// Fetch the asset, then rebuild. The rebuild runs on another thread, since the
+        /// asset may arrive at once on this one, inside BuildActor. The Meshmerizer
+        /// caches the mesh, so later rebuilds no longer need the data. Called under the
+        /// scene lock.
+        /// </summary>
+        private void RequestMeshAsset()
+        {
+            if (!m_pbs.SculptEntry || m_pbs.SculptTexture == UUID.Zero || m_meshAssetRequested == m_pbs.SculptTexture)
+                return;
+            if (m_pbs.SculptData != null && m_pbs.SculptData.Length > 0)
+                return;                 // the data is there and did not mesh; asking again will not help
+            RequestAssetDelegate provider = m_scene.RequestAssetMethod;
+            if (provider == null)
+                return;
+
+            UUID assetId = m_pbs.SculptTexture;
+            m_meshAssetRequested = assetId;
+            provider(assetId, asset =>
+            {
+                if (asset == null || asset.Data == null || asset.Data.Length == 0)
+                {
+                    m_log.WarnFormat("[PHYSX] {0}: mesh asset {1} not found, keeping a box", Name, assetId);
+                    return;
+                }
+                Util.FireAndForget(_ =>
+                {
+                    lock (m_scene.SimLock)
+                    {
+                        if (m_released || m_pbs.SculptTexture != assetId)
+                            return;
+                        m_pbs.SculptData = asset.Data;
+                        BuildActor();   // a child builds its root
+                    }
+                }, null, "PhysXMeshAsset");
+            });
         }
 
         private float TotalMass
@@ -599,6 +649,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         /// </summary>
         internal void Release(bool rebuild = true)
         {
+            m_released = true;
             if (m_parent != null)
             {
                 PhysXPrim root = m_parent;

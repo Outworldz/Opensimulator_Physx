@@ -47,6 +47,9 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         // Below this size in every axis a prim is a box; meshing it is not worth it.
         private const float MinSizeToMesh = 0.1f;
 
+        /// <summary>The kind Build reports when it fell back to a box.</summary>
+        public const string MeshFailed = "box (mesh failed)";
+
         /// <summary>
         /// Build the shape. Falls back to a box when meshing fails so an
         /// object is never left without collision. kind is for logging.
@@ -95,7 +98,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 m_log.WarnFormat("[PHYSX] {0}: {1}, using a box instead", name, kind);
             }
 
-            kind = "box (mesh failed)";
+            kind = MeshFailed;
             return api.CreateBoxShape(size);
         }
 
