@@ -1,4 +1,5 @@
 obj/
 bin/
 *.csproj
+!Test_OpenSim_Physics/Test_OpenSim_Physics.csproj
 *.csproj.user

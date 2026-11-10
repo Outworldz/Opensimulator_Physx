@@ -87,7 +87,7 @@ This is a benchmark, not a live test.
 | 4 regions, each in its own OpenSim | 89 | 230 | 281 |
 | 4,000 bodies in 1 region | 424 / 245 | 1,965, 1,788 bodies lost | 1,557 (fell behind) |
 
-ubODE uses one lock for the whole process, so regions in one OpenSim take turns stepping physics. PhysX and Bullet regions step side by side.
+With the stock ubode.dll, ubODE uses one lock for the whole process, so regions in one OpenSim take turns stepping physics. PhysX and Bullet regions step side by side. OpenSim's `ubOde/native/` has a patched ubode.dll that lets ubODE regions step side by side too (16 regions: about 280 each).
 
 ## Tests
 
@@ -103,7 +103,7 @@ ubODE uses one lock for the whole process, so regions in one OpenSim take turns 
 - platforms;
 - fast falling bodies.
 
-The project is left out of `prebuild.xml`, because many OpenSim trees ship NUnit 2 and comment out their test projects. To run the tests, compile them in a small NUnit 3 project that references OpenSim's `bin/` assemblies.
+The tests are left out of `prebuild.xml`, because many OpenSim trees ship NUnit 2 and comment out their test projects. Run them, and the speed benchmark above, with the NUnit 3 project in `Test_OpenSim_Physics/` (`dotnet test`); its README.md explains both.
 
 ## Notes for developers
 

@@ -32,6 +32,7 @@
     <Match pattern="*.cs" recurse="true">
       <Exclude name="obj" pattern="obj"/>
       <Exclude name="Tests" pattern="Tests"/>
+      <Exclude name="Test_OpenSim_Physics" pattern="Test_OpenSim_Physics"/>
       <Exclude name="files for bin dir" pattern="files for bin dir"/>
     </Match>
   </Files>

@@ -1,0 +1,54 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Runs ../Tests (PhysX unit tests) and PhysXBench.cs (PhysX / ubODE / BulletSim benchmark) with NUnit 3 and
+       `dotnet test`. OpenSim's own test projects use NUnit 2.5.9, which current runners cannot drive.
+       OpenSim's assemblies are not copied: BinResolver.cs loads them from OpenSim's bin folder at run time.
+       Not in prebuild.xml. See README.md. -->
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <Nullable>disable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <!-- OpenSim's bin folder. Default: this folder is addon-modules/PhysX/Test_OpenSim_Physics in an OpenSim tree.
+         Override with -p:OpenSimBin=<path>\ (trailing backslash). -->
+    <OpenSimBin Condition="'$(OpenSimBin)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\..\..\bin\'))</OpenSimBin>
+    <!-- Override with -p:PhysXDll=<path> -p:PhysXDllPrivate=true to test a build that could not be copied into bin -->
+    <PhysXDll Condition="'$(PhysXDll)' == ''">$(OpenSimBin)OpenSim.Region.PhysicsModule.PhysX.dll</PhysXDll>
+    <PhysXDllPrivate Condition="'$(PhysXDllPrivate)' == ''">false</PhysXDllPrivate>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <!-- BinResolver reads this; the OPENSIM_BIN environment variable overrides it at run time -->
+    <AssemblyAttribute Include="System.Reflection.AssemblyMetadataAttribute">
+      <_Parameter1>OpenSimBin</_Parameter1>
+      <_Parameter2>$(OpenSimBin)</_Parameter2>
+    </AssemblyAttribute>
+  </ItemGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />
+    <PackageReference Include="NUnit" Version="3.14.0" />
+    <PackageReference Include="NUnit3TestAdapter" Version="4.6.0" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\Tests\*.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="OpenSim.Region.PhysicsModule.PhysX"><HintPath>$(PhysXDll)</HintPath><Private>$(PhysXDllPrivate)</Private></Reference>
+    <Reference Include="OpenSim.Region.PhysicsModule.ubOdeMeshing"><HintPath>$(OpenSimBin)OpenSim.Region.PhysicsModule.ubOdeMeshing.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="OpenSim.Region.PhysicsModule.BulletS"><HintPath>$(OpenSimBin)OpenSim.Region.PhysicsModule.BulletS.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="OpenSim.Region.PhysicsModule.Meshing"><HintPath>$(OpenSimBin)OpenSim.Region.PhysicsModule.Meshing.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="OpenSim.Region.PhysicsModules.SharedBase"><HintPath>$(OpenSimBin)OpenSim.Region.PhysicsModules.SharedBase.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="OpenSim.Region.Framework"><HintPath>$(OpenSimBin)OpenSim.Region.Framework.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="OpenSim.Framework"><HintPath>$(OpenSimBin)OpenSim.Framework.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="OpenMetaverse"><HintPath>$(OpenSimBin)OpenMetaverse.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="OpenMetaverseTypes"><HintPath>$(OpenSimBin)OpenMetaverseTypes.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="Nini"><HintPath>$(OpenSimBin)Nini.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+
+  <ItemGroup>
+    <!-- MagicPhysX's resolver loads natives from AppContext.BaseDirectory/runtimes/... -->
+    <None Include="$(OpenSimBin)runtimes\win-x64\native\libmagicphysx.dll" Link="runtimes\win-x64\native\libmagicphysx.dll" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+</Project>
