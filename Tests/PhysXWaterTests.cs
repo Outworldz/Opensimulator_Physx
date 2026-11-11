@@ -292,6 +292,23 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             m_physics.RemoveAvatar(avatar);
         }
 
+        [Test]
+        public void ViewersAreToldTheWaves()
+        {
+            m_physics = MakeScene(true, 0.3f);
+            var waves = m_physics.WaveFeatures();
+            Assert.AreEqual(2.0, waves["Height"].AsReal(), 1e-6);
+            Assert.AreEqual(0.3, waves["Style"].AsReal(), 1e-6);
+            Assert.IsTrue(waves.ContainsKey("Direction"));
+        }
+
+        [Test]
+        public void ViewersAreToldNothingWithoutWaves()
+        {
+            m_physics = MakeScene(false);
+            Assert.IsNull(m_physics.WaveFeatures());
+        }
+
         private void Step()
         {
             Thread.Sleep(20);

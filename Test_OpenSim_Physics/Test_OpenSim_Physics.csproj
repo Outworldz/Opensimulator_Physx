@@ -44,6 +44,7 @@
     <Reference Include="OpenSim.Framework"><HintPath>$(OpenSimBin)OpenSim.Framework.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="OpenMetaverse"><HintPath>$(OpenSimBin)OpenMetaverse.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="OpenMetaverseTypes"><HintPath>$(OpenSimBin)OpenMetaverseTypes.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="OpenMetaverse.StructuredData"><HintPath>$(OpenSimBin)OpenMetaverse.StructuredData.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="Nini"><HintPath>$(OpenSimBin)Nini.dll</HintPath><Private>false</Private></Reference>
   </ItemGroup>
 

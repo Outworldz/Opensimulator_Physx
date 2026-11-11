@@ -31,6 +31,7 @@ using System.Reflection;
 using log4net;
 using Nini.Config;
 using OpenMetaverse;
+using OpenMetaverse.StructuredData;
 using OpenSim.Framework;
 using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Region.Framework.Scenes;
@@ -188,6 +189,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         private float m_waveStyle = 0.2f;
         private float m_waveDirection = 90f;
         private bool m_wavesFromEnvironment = true;
+        private ISimulatorFeaturesModule m_simFeatures;
 
         // [PhysX] FloatByDensity: physical prims float or sink in water by their
         // density (Archimedes), against this water density in kg/m^3.
@@ -331,6 +333,10 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             Initialise(m_frameWorkScene.PhysicsRequestAsset, heightMap, (float)info.RegionSettings.WaterHeight);
             UpdateWaveDirection();
 
+            m_simFeatures = m_frameWorkScene.RequestModuleInterface<ISimulatorFeaturesModule>();
+            if (m_simFeatures != null)
+                m_simFeatures.OnSimulatorFeaturesRequest += OnSimulatorFeaturesRequest;
+
             m_frameWorkScene.PhysicsEnabled = true;
         }
 
@@ -359,6 +365,36 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             m_waveDirection = direction;
             m_waves = new PhysXWaves(m_waveHeight, m_waveStyle, m_waveDirection);
             m_log.InfoFormat("[PHYSX] {0}: waves travel {1:F0} degrees, from the region environment", PhysicsSceneName, m_waveDirection);
+        }
+
+        /// <summary>
+        /// This region's waves for viewers, so a viewer with the sea-waves patch
+        /// draws the same surface the physics uses: { Height, Style, Direction },
+        /// the PhysXWaves constructor arguments. Null when the sea is flat.
+        /// </summary>
+        public OSDMap WaveFeatures()
+        {
+            if (m_waves == null)
+                return null;
+            OSDMap waves = new OSDMap();
+            waves["Height"] = OSD.FromReal(m_waveHeight);
+            waves["Style"] = OSD.FromReal(m_waveStyle);
+            waves["Direction"] = OSD.FromReal(m_waveDirection);
+            return waves;
+        }
+
+        // Sent to each viewer as SimulatorFeatures OpenSimExtras.PhysXWaves.
+        private void OnSimulatorFeaturesRequest(UUID agentID, ref OSDMap features)
+        {
+            OSDMap waves = WaveFeatures();
+            if (waves == null)
+                return;
+            if (!(features.TryGetValue("OpenSimExtras", out OSD extras) && extras is OSDMap))
+            {
+                extras = new OSDMap();
+                features["OpenSimExtras"] = extras;
+            }
+            ((OSDMap)extras)["PhysXWaves"] = waves;
         }
 
         #region PhysicsScene
@@ -559,6 +595,11 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
         public override void Dispose()
         {
+            if (m_simFeatures != null)
+            {
+                m_simFeatures.OnSimulatorFeaturesRequest -= OnSimulatorFeaturesRequest;
+                m_simFeatures = null;
+            }
             lock (m_simLock)
             {
                 if (m_api != null)
