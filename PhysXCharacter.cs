@@ -95,6 +95,9 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         private readonly IntPtr[] m_overlapHits = new IntPtr[32];
         private bool m_loggedFirstLanding;
 
+        // The water height under a flying avatar last step, while it rides the sea.
+        private float m_lastWater = float.NaN;
+
         // Collision event reporting, same scheme as ubOde: contacts accumulate
         // per step and are sent every m_eventSubscription ms; after the last
         // contact one empty update tells the presence the collision ended.
@@ -152,6 +155,18 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 m_targetVelocity.X * dt,
                 m_targetVelocity.Y * dt,
                 m_verticalVelocity * dt);
+
+            // A flying avatar at the sea surface that is not climbing or diving
+            // rides the waves: it moves up and down with the water under it.
+            if (m_flying && m_scene.HasWaves && Math.Abs(m_targetVelocity.Z) < 0.1f)
+            {
+                float water = m_scene.WaterHeightAt(m_position.X, m_position.Y);
+                if (!float.IsNaN(m_lastWater) && Math.Abs(m_position.Z - water) < m_size.Z)
+                    displacement.Z += water - m_lastWater;
+                m_lastWater = water;
+            }
+            else
+                m_lastWater = float.NaN;
 
             // Keep a grounded or falling avatar probing the floor every step,
             // but never shorten an upward move (a jump).

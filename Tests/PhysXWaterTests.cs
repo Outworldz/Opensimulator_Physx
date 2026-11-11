@@ -259,6 +259,39 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             return Math.Acos(Math.Clamp(Vector3.Dot(a, b), -1f, 1f));
         }
 
+        [Test]
+        public void FlyingAvatarAtTheSurfaceRidesTheWaves()
+        {
+            m_physics = MakeScene(true);
+            PhysicsActor avatar = m_physics.AddAvatar("Swimmer", new Vector3(128f, 128f, Water), Vector3.Zero, new Vector3(0.45f, 0.6f, 1.8f), true);
+            RunFor(500);
+
+            Vector3 p = avatar.Position;
+            float offset = p.Z - m_physics.WaterHeightAt(p.X, p.Y);
+            float min = float.MaxValue, max = float.MinValue, worst = 0f;
+            for (int i = 0; i < 300; i++)
+            {
+                Step();
+                p = avatar.Position;
+                min = Math.Min(min, p.Z);
+                max = Math.Max(max, p.Z);
+                worst = Math.Max(worst, Math.Abs(p.Z - m_physics.WaterHeightAt(p.X, p.Y) - offset));
+            }
+            Assert.Greater(max - min, 0.2f, "the avatar goes up and down with the sea");
+            Assert.Less(worst, 0.1f, "and keeps its height above the moving surface");
+            m_physics.RemoveAvatar(avatar);
+        }
+
+        [Test]
+        public void FlyingAvatarHighAboveTheSeaHoldsItsHeight()
+        {
+            m_physics = MakeScene(true);
+            PhysicsActor avatar = m_physics.AddAvatar("Flyer", new Vector3(128f, 128f, Water + 20f), Vector3.Zero, new Vector3(0.45f, 0.6f, 1.8f), true);
+            RunFor(2000);
+            Assert.AreEqual(Water + 20f, avatar.Position.Z, 0.05f, "waves only move avatars at the surface");
+            m_physics.RemoveAvatar(avatar);
+        }
+
         private void Step()
         {
             Thread.Sleep(20);

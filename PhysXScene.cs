@@ -211,6 +211,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         internal float WaterDensity { get { return m_waterDensity; } }
 
         /// <summary>Highest the water surface can be anywhere: the level plus the highest crest.</summary>
+        internal bool HasWaves { get { return m_waves != null; } }
+
         internal float WaterTop { get { return m_waves == null ? m_waterLevel : m_waterLevel + m_waves.MaxHeight; } }
 
         /// <summary>Water surface height at a region x,y, waves included.</summary>

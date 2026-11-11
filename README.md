@@ -71,7 +71,8 @@ All settings are optional. Put them in a `[PhysX]` section:
     WorkerThreads = 0
 
     ; Sea waves. Off by default: the water is flat, as in every other engine.
-    ; When on, llSetHoverHeight over water and vehicle hover (boats) ride the waves.
+    ; When on, llSetHoverHeight over water and vehicle hover (boats) ride the waves,
+    ; and a flying avatar at the surface that is not going up or down bobs with them.
     Waves = false
     ; Crest-to-trough height of the biggest wave, metres.
     WaveHeight = 1.0
