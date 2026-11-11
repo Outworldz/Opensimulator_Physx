@@ -180,12 +180,36 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         // Region water height; used for buoyancy and FloatOnWater, not a collider.
         private float m_waterLevel;
 
+        // Optional sea waves on top of m_waterLevel ([PhysX] Waves = true), null when off.
+        // The waves are asked in grid-wide metres at the time the current frame started.
+        private PhysXWaves m_waves;
+        private double m_regionOriginX;
+        private double m_regionOriginY;
+        private double m_waveTime;
+
         // Copy of the last heightmap, indexed [y * sizeX + x], for height lookups.
         private float[] m_heightMap;
         private int m_heightMapSizeX;
         private int m_heightMapSizeY;
 
+        /// <summary>Mean water height, without waves.</summary>
         internal float WaterLevel { get { return m_waterLevel; } }
+
+        /// <summary>Water surface height at a region x,y, waves included.</summary>
+        public float WaterHeightAt(float x, float y)
+        {
+            if (m_waves == null)
+                return m_waterLevel;
+            return m_waterLevel + m_waves.HeightAt(m_regionOriginX + x, m_regionOriginY + y, m_waveTime);
+        }
+
+        /// <summary>Unit normal of the water surface at a region x,y; straight up without waves.</summary>
+        public Vector3 WaterNormalAt(float x, float y)
+        {
+            if (m_waves == null)
+                return Vector3.UnitZ;
+            return m_waves.NormalAt(m_regionOriginX + x, m_regionOriginY + y, m_waveTime);
+        }
 
         internal float Gravity { get { return m_gravity; } }
 
@@ -225,7 +249,18 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                     m_log.WarnFormat("[PHYSX] {0}: WorkerThreads {1} is out of range 0..{2}, using {3}",
                         PhysicsSceneName, wanted, Environment.ProcessorCount, clamped);
                 workerThreads = (uint)clamped;
+
+                if (physicsconfig.GetBoolean("Waves", false))
+                {
+                    m_waves = new PhysXWaves(physicsconfig.GetFloat("WaveHeight", 1f),
+                        physicsconfig.GetFloat("WaveStyle", 0.2f), physicsconfig.GetFloat("WaveDirection", 90f));
+                    if (!m_waves.Enabled)
+                        m_waves = null;
+                }
             }
+            m_regionOriginX = pscene.RegionInfo.WorldLocX;
+            m_regionOriginY = pscene.RegionInfo.WorldLocY;
+            m_waveTime = PhysXWaves.Now();
             m_halfStep = m_fixedStep * 0.5f;
             m_gravity = gravity.Z;
 
@@ -245,6 +280,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             m_lastFrame = Util.GetTimeStamp();
             m_log.InfoFormat("[PHYSX] {0}: scene created, step {1} s, {2} worker thread(s)",
                 PhysicsSceneName, m_fixedStep, workerThreads);
+            if (m_waves != null)
+                m_log.InfoFormat("[PHYSX] {0}: sea waves on, crests up to {1} m", PhysicsSceneName, m_waves.MaxHeight);
         }
 
         public void RegionLoaded()
@@ -363,6 +400,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 if (m_stepTime > 5f * m_fixedStep)
                     m_stepTime = 5f * m_fixedStep;
 
+                m_waveTime = PhysXWaves.Now();
                 while (m_stepTime > m_halfStep)
                 {
                     for (int i = 0; i < m_characters.Count; i++)

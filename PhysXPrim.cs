@@ -469,10 +469,10 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 switch (m_hoverType)
                 {
                     case PIDHoverType.GroundAndWater:
-                        target = Math.Max(ground, m_scene.WaterLevel) + m_hoverHeight;
+                        target = Math.Max(ground, m_scene.WaterHeightAt(pos.X, pos.Y)) + m_hoverHeight;
                         break;
                     case PIDHoverType.Water:
-                        target = m_scene.WaterLevel + m_hoverHeight;
+                        target = m_scene.WaterHeightAt(pos.X, pos.Y) + m_hoverHeight;
                         break;
                     case PIDHoverType.Absolute:
                         target = m_hoverHeight;

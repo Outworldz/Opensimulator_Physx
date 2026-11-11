@@ -820,6 +820,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 pos.Z -= 0.21f; // minor offset that seems to be always there in sl
 
                 float t = _pParentScene.TerrainHeightAt(pos.X, pos.Y);
+                float water = _pParentScene.WaterHeightAt(pos.X, pos.Y);
                 float perr;
 
                 // default to global but don't go underground
@@ -829,7 +830,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 {
                     if ((m_flags & VehicleFlag.HOVER_WATER_ONLY) != 0)
                     {
-                        perr += _pParentScene.WaterLevel;
+                        perr += water;
                     }
                     else if ((m_flags & VehicleFlag.HOVER_TERRAIN_ONLY) != 0)
                     {
@@ -837,10 +838,10 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                     }
                     else
                     {
-                        if (t > _pParentScene.WaterLevel)
+                        if (t > water)
                             perr += t;
                         else
-                            perr += _pParentScene.WaterLevel;
+                            perr += water;
                     }
                 }
                 else if (t > m_VhoverHeight)
