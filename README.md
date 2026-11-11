@@ -69,9 +69,23 @@ All settings are optional. Put them in a `[PhysX]` section:
     ; 0 steps physics on the region's own thread and is fastest for most regions;
     ; 2 to 4 help a large, busy region.
     WorkerThreads = 0
+
+    ; Sea waves. Off by default: the water is flat, as in every other engine.
+    ; When on, llSetHoverHeight over water and vehicle hover (boats) ride the waves.
+    Waves = false
+    ; Crest-to-trough height of the biggest wave, metres.
+    WaveHeight = 1.0
+    ; 0 = long slow ocean swell .. 1 = short choppy sea.
+    WaveStyle = 0.2
+    ; Compass direction the waves travel to, degrees (0 = north, 90 = east).
+    WaveDirection = 90
 ```
 
 An out-of-range `WorkerThreads` value is clamped, and the log shows a warning.
+
+Waves are computed from grid-wide position and the clock, so neighbouring
+regions with the same settings meet at their border. Viewers still draw flat
+water; only the physics moves.
 
 ## Speed
 
