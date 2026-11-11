@@ -32,6 +32,7 @@ using log4net;
 using Nini.Config;
 using OpenMetaverse;
 using OpenSim.Framework;
+using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Region.Framework.Scenes;
 using OpenSim.Region.PhysicsModules.SharedBase;
 
@@ -183,6 +184,11 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         // Optional sea waves on top of m_waterLevel ([PhysX] Waves = true), null when off.
         // The waves are asked in grid-wide metres at the time the current frame started.
         private PhysXWaves m_waves;
+        private float m_waveHeight = 1f;
+        private float m_waveStyle = 0.2f;
+        private float m_waveDirection = 90f;
+        private bool m_wavesFromEnvironment = true;
+        private double m_nextWaveDirectionCheck;
         private double m_regionOriginX;
         private double m_regionOriginY;
         private double m_waveTime;
@@ -252,8 +258,11 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
                 if (physicsconfig.GetBoolean("Waves", false))
                 {
-                    m_waves = new PhysXWaves(physicsconfig.GetFloat("WaveHeight", 1f),
-                        physicsconfig.GetFloat("WaveStyle", 0.2f), physicsconfig.GetFloat("WaveDirection", 90f));
+                    m_waveHeight = physicsconfig.GetFloat("WaveHeight", m_waveHeight);
+                    m_waveStyle = physicsconfig.GetFloat("WaveStyle", m_waveStyle);
+                    m_waveDirection = physicsconfig.GetFloat("WaveDirection", m_waveDirection);
+                    m_wavesFromEnvironment = physicsconfig.GetBoolean("WavesFromEnvironment", m_wavesFromEnvironment);
+                    m_waves = new PhysXWaves(m_waveHeight, m_waveStyle, m_waveDirection);
                     if (!m_waves.Enabled)
                         m_waves = null;
                 }
@@ -303,8 +312,36 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 ? m_frameWorkScene.Heightmap.GetFloatsSerialised()
                 : new float[info.RegionSizeX * info.RegionSizeY];
             Initialise(m_frameWorkScene.PhysicsRequestAsset, heightMap, (float)info.RegionSettings.WaterHeight);
+            UpdateWaveDirection();
 
             m_frameWorkScene.PhysicsEnabled = true;
+        }
+
+        /// <summary>
+        /// With WavesFromEnvironment, turn the waves to travel the way the region
+        /// environment's water ripples do in the viewer. Checked at load and then
+        /// every 30 s, so an environment change is picked up without a restart.
+        /// </summary>
+        private void UpdateWaveDirection()
+        {
+            m_nextWaveDirectionCheck = Util.GetTimeStamp() + 30.0;
+            if (m_waves == null || !m_wavesFromEnvironment)
+                return;
+            IEnvironmentModule environment = m_frameWorkScene.RequestModuleInterface<IEnvironmentModule>();
+            ViewerEnvironment viewerEnvironment = environment?.GetRegionEnvironment();
+            if (viewerEnvironment == null)
+                return;
+            // RegionLightShareData's littleWaveDirection holds the viewer's wave1Dir,
+            // which drives the big ripples.
+            float direction = PhysXWaves.CompassFromViewerWaveDir(viewerEnvironment.ToLightShare().littleWaveDirection);
+            if (float.IsNaN(direction))
+                return;
+            float turn = Math.Abs(direction - m_waveDirection) % 360f;
+            if (Math.Min(turn, 360f - turn) < 1f)
+                return;
+            m_waveDirection = direction;
+            m_waves = new PhysXWaves(m_waveHeight, m_waveStyle, m_waveDirection);
+            m_log.InfoFormat("[PHYSX] {0}: waves travel {1:F0} degrees, from the region environment", PhysicsSceneName, m_waveDirection);
         }
 
         #region PhysicsScene
@@ -392,6 +429,9 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
             if (m_stepTime < m_halfStep)
                 return 0;
+
+            if (now > m_nextWaveDirectionCheck)
+                UpdateWaveDirection();
 
             int steps = 0;
             lock (m_simLock)

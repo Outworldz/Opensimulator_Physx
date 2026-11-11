@@ -93,6 +93,20 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             MaxHeight = (float)(0.5 * height);
         }
 
+        /// <summary>
+        /// Compass direction (0 = north, 90 = east) the viewer's big water ripples
+        /// travel for a region environment's wave1Dir. The viewer's water shader
+        /// scrolls its big-wave texture by +wave1Dir * time, so the pattern moves
+        /// toward -wave1Dir. Returns NaN for a zero vector.
+        /// </summary>
+        public static float CompassFromViewerWaveDir(Vector2 wave1Dir)
+        {
+            if (wave1Dir.X * wave1Dir.X + wave1Dir.Y * wave1Dir.Y < 1e-8f)
+                return float.NaN;
+            double deg = Math.Atan2(-wave1Dir.X, -wave1Dir.Y) * 180.0 / Math.PI;
+            return (float)(deg < 0 ? deg + 360.0 : deg);
+        }
+
         /// <summary>Unix time in seconds, the shared wave clock.</summary>
         public static double Now()
         {

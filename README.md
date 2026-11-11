@@ -79,6 +79,9 @@ All settings are optional. Put them in a `[PhysX]` section:
     WaveStyle = 0.2
     ; Compass direction the waves travel to, degrees (0 = north, 90 = east).
     WaveDirection = 90
+    ; Use the region environment's water ripple direction instead of WaveDirection,
+    ; so the physics waves travel the way the viewer's ripples move. Checked every 30 s.
+    WavesFromEnvironment = true
 ```
 
 An out-of-range `WorkerThreads` value is clamped, and the log shows a warning.

@@ -114,6 +114,21 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             Assert.That(Crossings(new PhysXWaves(1f, 0f, 0f)), Is.LessThan(Crossings(new PhysXWaves(1f, 1f, 0f))));
         }
 
+        [TestCase(0f, -1f, 0f)]          // ripples scroll toward -wave1Dir: north
+        [TestCase(-1f, 0f, 90f)]         // east
+        [TestCase(0f, 1f, 180f)]         // south
+        [TestCase(1.05f, -0.42f, 291.8f)] // the viewer's default water: west-north-west
+        public void ViewerRippleDirectionBecomesACompassHeading(float x, float y, float expected)
+        {
+            Assert.That(PhysXWaves.CompassFromViewerWaveDir(new Vector2(x, y)), Is.EqualTo(expected).Within(0.1f));
+        }
+
+        [Test]
+        public void NoRippleDirectionGivesNoHeading()
+        {
+            Assert.That(float.IsNaN(PhysXWaves.CompassFromViewerWaveDir(Vector2.Zero)), Is.True);
+        }
+
         private static int Crossings(PhysXWaves waves)
         {
             int count = 0;
