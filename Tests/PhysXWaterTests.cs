@@ -48,7 +48,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
 
         private PhysXScene m_physics;
 
-        private PhysXScene MakeScene(bool waves)
+        private PhysXScene MakeScene(bool waves, float style = 0.2f)
         {
             IConfigSource config = new IniConfigSource();
             IConfig startup = config.AddConfig("Startup");
@@ -57,7 +57,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             IConfig physx = config.AddConfig("PhysX");
             physx.Set("Waves", waves);
             physx.Set("WaveHeight", 2f);
-            physx.Set("WaveStyle", 0.2f);
+            physx.Set("WaveStyle", style);
 
             RegionInfo info = new RegionInfo();
             info.RegionName = "PhysXWaterRegion";
@@ -161,6 +161,42 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             Assert.Greater(max - min, 0.2f, "a stock boat goes up and down with the sea");
             Assert.Less(worst, 1.0f, "and stays with the surface");
             m_physics.RemovePrim(boat);
+        }
+
+        [Test]
+        public void BoatPitchesAndRollsWithTheSlope()
+        {
+            // A choppy sea has slopes big enough to see; a calm swell is under 2 degrees.
+            m_physics = MakeScene(true, 0.8f);
+            PhysicsActor boat = m_physics.AddPrimShape("boat/2", PrimitiveBaseShape.CreateBox(), new Vector3(128f, 128f, Water),
+                new Vector3(4f, 1.5f, 0.5f), Quaternion.Identity, true, false, 0, 7002);
+            boat.VehicleType = (int)Vehicle.TYPE_BOAT;
+            boat.VehicleFloatParam((int)Vehicle.VERTICAL_ATTRACTION_TIMESCALE, 0.5f);
+            boat.VehicleFloatParam((int)Vehicle.VERTICAL_ATTRACTION_EFFICIENCY, 0.8f);
+            RunFor(3000);
+
+            double slope = 0, offWater = 0, offSlope = 0;
+            for (int i = 0; i < 300; i++)
+            {
+                Step();
+                Vector3 p = boat.Position;
+                Vector3 up = Vector3.UnitZ * boat.Orientation;
+                Vector3 n = m_physics.WaterNormalAt(p.X, p.Y);
+                slope += Angle(Vector3.UnitZ, n);
+                offWater += Angle(up, n);
+                offSlope += Angle(up, Vector3.UnitZ);
+            }
+            slope /= 300; offWater /= 300; offSlope /= 300;
+            TestContext.WriteLine("mean sea slope {0:F1} deg, boat tilt {1:F1} deg, boat off the slope {2:F1} deg",
+                slope * 57.3, offSlope * 57.3, offWater * 57.3);
+            Assert.Greater(offSlope, 0.3 * slope, "the boat tilts with the waves");
+            Assert.Less(offWater, slope, "and lines up with the water better than staying level would");
+            m_physics.RemovePrim(boat);
+        }
+
+        private static double Angle(Vector3 a, Vector3 b)
+        {
+            return Math.Acos(Math.Clamp(Vector3.Dot(a, b), -1f, 1f));
         }
 
         private void Step()

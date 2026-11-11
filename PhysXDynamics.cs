@@ -712,6 +712,17 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             return vec;
         }
 
+        /// <summary>The rotation that turns straight up into the given unit normal.</summary>
+        private static Quaternion TiltTo(Vector3 normal)
+        {
+            // Axis = Z cross normal; angle between them.
+            Vector3 axis = new Vector3(-normal.Y, normal.X, 0f);
+            float len = axis.Length();
+            if (len < 1e-6f)
+                return Quaternion.Identity;
+            return Quaternion.CreateFromAxisAngle(axis / len, MathF.Acos(Math.Clamp(normal.Z, -1f, 1f)));
+        }
+
         public static void GetRollPitch(Quaternion rot, out float roll, out float pitch)
         {
             // assuming rot is normalised
@@ -813,6 +824,10 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 m_ffactor = 1f;
             }
 
+            // Turn from straight up to the sea's slope under the vehicle while it
+            // hovers on water; the vertical attractor then levels it to the waves.
+            Quaternion waterTilt = Quaternion.Identity;
+
             // hover
             if (m_VhoverTimescale < 300)
             {
@@ -831,6 +846,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                     if ((m_flags & VehicleFlag.HOVER_WATER_ONLY) != 0)
                     {
                         perr += water;
+                        waterTilt = TiltTo(_pParentScene.WaterNormalAt(pos.X, pos.Y));
                     }
                     else if ((m_flags & VehicleFlag.HOVER_TERRAIN_ONLY) != 0)
                     {
@@ -841,7 +857,10 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                         if (t > water)
                             perr += t;
                         else
+                        {
                             perr += water;
+                            waterTilt = TiltTo(_pParentScene.WaterNormalAt(pos.X, pos.Y));
+                        }
                     }
                 }
                 else if (t > m_VhoverHeight)
@@ -923,7 +942,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
                 m_ampwr = 1.0f - 0.8f * m_verticalAttractionEfficiency;
 
-                GetRollPitch(irotq, out float roll, out float pitch);
+                // Roll and pitch measured against the water's slope (straight up off water).
+                GetRollPitch(irotq * waterTilt, out float roll, out float pitch);
 
                 if (roll > halfpi)
                     roll = pi - roll;
