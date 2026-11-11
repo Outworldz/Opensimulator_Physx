@@ -995,6 +995,38 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
         }
 
         [Test]
+        public void AvatarTurnsWithATurningPlatform()
+        {
+            float[] heights = new float[RegionSize * RegionSize];
+            for (int i = 0; i < heights.Length; i++)
+                heights[i] = 21f;
+            m_physics.SetTerrain(heights);
+            Vector3 size = new Vector3(0.45f, 0.6f, 1.8f);
+
+            // An 8x8 deck, top at 22.25, the avatar 3 m east of its centre.
+            PhysicsActor deck = m_physics.AddPrimShape("deck/1", PrimitiveBaseShape.CreateBox(), new Vector3(128f, 128f, 22f),
+                new Vector3(8f, 8f, 0.5f), Quaternion.Identity, false, false, 0, 9300);
+            PhysicsActor avatar = m_physics.AddAvatar("Sailor", new Vector3(131f, 128f, 24f), Vector3.Zero, size, false);
+            RunFor(1500);
+
+            // A script turns it a quarter turn left over 2 s.
+            for (int i = 1; i <= 100; i++)
+            {
+                deck.Orientation = Quaternion.CreateFromAxisAngle(Vector3.UnitZ, i * 0.01f * (float)Math.PI / 2f);
+                Thread.Sleep(20);
+                m_physics.Simulate(0.02f);
+            }
+            RunFor(500);
+
+            Assert.AreEqual(128f, avatar.Position.X, 0.4f, "east of the centre swung round to north");
+            Assert.AreEqual(131f, avatar.Position.Y, 0.4f);
+            Assert.IsTrue(avatar.CollidingGround, "still standing on the deck");
+
+            m_physics.RemoveAvatar(avatar);
+            m_physics.RemovePrim(deck);
+        }
+
+        [Test]
         public void WalkingAvatarPushesARestingBall()
         {
             float[] heights = new float[RegionSize * RegionSize];

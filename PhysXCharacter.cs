@@ -92,6 +92,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         private bool m_pushing;
         private bool m_lowStep;
         private Vector3 m_standingOnLast;
+        private Quaternion m_standingOnLastRot = Quaternion.Identity;
         private readonly IntPtr[] m_overlapHits = new IntPtr[32];
         private bool m_loggedFirstLanding;
 
@@ -176,9 +177,14 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             // Carried by a moving platform (after the probe, so a rising lift is not cancelled).
             if (m_standingOn != null && m_groundContact && !m_flying)
             {
+                // Where our spot on the deck went: the platform's move plus its turn
+                // about its centre, so a turning boat swings us round with it.
                 Vector3 now = m_standingOn.Position;
-                Vector3 carry = now - m_standingOnLast;
+                Quaternion turnedTo = m_standingOn.Orientation;
+                Vector3 onDeck = (m_position - m_standingOnLast) * Quaternion.Conjugate(m_standingOnLastRot);
+                Vector3 carry = now + onDeck * turnedTo - m_position;
                 m_standingOnLast = now;
+                m_standingOnLastRot = turnedTo;
                 if (carry.LengthSquared() < 4f)   // ignore teleports of the platform
                     displacement += carry;
             }
@@ -313,7 +319,10 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             {
                 m_standingOn = standingOn;
                 if (standingOn != null)
+                {
                     m_standingOnLast = standingOn.Position;
+                    m_standingOnLastRot = standingOn.Orientation;
+                }
             }
             return onObject && touchedSolid;
         }
