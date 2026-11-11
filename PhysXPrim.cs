@@ -387,11 +387,74 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 float factor = (1f - m_buoyancy) * m_gravModifier;
                 if (factor != 1f)
                     force.Z += mass * gravity * (factor - 1f);
+                if (m_scene.FloatByDensity)
+                    ApplyWaterBuoyancy(gravity, mass);
             }
             if (force != Vector3.Zero)
                 m_api.AddBodyForce(m_actor, force, false);
             if (m_constantTorque != Vector3.Zero)
                 m_api.AddBodyTorque(m_actor, m_constantTorque, false);
+        }
+
+        // Water drag on a fully submerged body, per second, linear and angular.
+        private const float WaterLinearDrag = 1.0f;
+        private const float WaterAngularDrag = 1.0f;
+
+        /// <summary>
+        /// Archimedes for a dynamic root and its linked parts. Each part is a box
+        /// cut into 3 x 3 columns; the part of a column under the (wavy) water
+        /// pushes up with water density * g * volume at that column, so a body
+        /// floats by its density and tilts with the waves. Water drag scales with
+        /// how much of the body is under. Called under the scene lock.
+        /// </summary>
+        private void ApplyWaterBuoyancy(float gravity, float mass)
+        {
+            m_api.GetActorPose(m_actor, out Vector3 pos, out Quaternion rot);
+            float reach = m_size.Length() * 0.5f;
+            foreach (PhysXPrim child in m_children)
+                reach = Math.Max(reach, child.m_localPos.Length() + child.m_size.Length() * 0.5f);
+            if (pos.Z - reach > m_scene.WaterTop)
+                return;     // clear of the highest crest
+
+            float under = 0f, total = 0f;
+            AddPartBuoyancy(pos, rot, Vector3.Zero, Quaternion.Identity, m_size, gravity, ref under, ref total);
+            foreach (PhysXPrim child in m_children)
+                AddPartBuoyancy(pos, rot, child.m_localPos, child.m_localRot, child.m_size, gravity, ref under, ref total);
+            if (under <= 0f || total <= 0f)
+                return;
+
+            float fraction = under / total;
+            m_api.GetBodyVelocities(m_actor, out Vector3 linear, out Vector3 angular);
+            m_api.AddBodyForce(m_actor, linear * (-WaterLinearDrag * fraction * mass), false);
+            m_api.AddBodyAngularAcceleration(m_actor, angular * (-WaterAngularDrag * fraction));
+        }
+
+        private void AddPartBuoyancy(Vector3 pos, Quaternion rot, Vector3 localPos, Quaternion localRot, Vector3 size,
+            float gravity, ref float under, ref float total)
+        {
+            Quaternion partRot = rot * localRot;
+            // Half the part's height in world Z, from its three axes.
+            float halfZ = 0.5f * (Math.Abs((Vector3.UnitX * partRot).Z) * size.X
+                + Math.Abs((Vector3.UnitY * partRot).Z) * size.Y
+                + Math.Abs((Vector3.UnitZ * partRot).Z) * size.Z);
+            float columnVolume = size.X * size.Y * size.Z / 9f;
+            total += 9f * columnVolume;
+
+            for (int i = -1; i <= 1; i++)
+            {
+                for (int j = -1; j <= 1; j++)
+                {
+                    Vector3 local = localPos + new Vector3(i * size.X / 3f, j * size.Y / 3f, 0f) * localRot;
+                    Vector3 world = pos + local * rot;
+                    float depth = m_scene.WaterHeightAt(world.X, world.Y) - (world.Z - halfZ);
+                    if (depth <= 0f)
+                        continue;
+                    float fraction = halfZ > 0.001f ? Math.Min(1f, depth / (2f * halfZ)) : 1f;
+                    float volume = columnVolume * fraction;
+                    under += volume;
+                    m_api.AddBodyForceAtLocalPos(m_actor, new Vector3(0f, 0f, -gravity * m_scene.WaterDensity * volume), local);
+                }
+            }
         }
 
         /// <summary>

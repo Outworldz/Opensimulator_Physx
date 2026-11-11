@@ -48,7 +48,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
 
         private PhysXScene m_physics;
 
-        private PhysXScene MakeScene(bool waves, float style = 0.2f)
+        private PhysXScene MakeScene(bool waves, float style = 0.2f, bool floatByDensity = false)
         {
             IConfigSource config = new IniConfigSource();
             IConfig startup = config.AddConfig("Startup");
@@ -58,6 +58,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             physx.Set("Waves", waves);
             physx.Set("WaveHeight", 2f);
             physx.Set("WaveStyle", style);
+            physx.Set("FloatByDensity", floatByDensity);
 
             RegionInfo info = new RegionInfo();
             info.RegionName = "PhysXWaterRegion";
@@ -192,6 +193,65 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             Assert.Greater(offSlope, 0.3 * slope, "the boat tilts with the waves");
             Assert.Less(offWater, slope, "and lines up with the water better than staying level would");
             m_physics.RemovePrim(boat);
+        }
+
+        private PhysicsActor DropCube(string name, float density, uint localID)
+        {
+            PhysicsActor cube = m_physics.AddPrimShape(name, PrimitiveBaseShape.CreateBox(), new Vector3(100f + localID % 10 * 5f, 128f, Water + 2f),
+                Vector3.One, Quaternion.Identity, true, false, 0, localID);
+            cube.Density = density;
+            return cube;
+        }
+
+        [Test]
+        public void ByDensityWoodFloatsAndStoneSinks()
+        {
+            m_physics = MakeScene(false, floatByDensity: true);
+            PhysicsActor wood = DropCube("wood/1", 500f, 7101);
+            PhysicsActor stone = DropCube("stone/2", 2500f, 7102);
+            // A default prim is only 2.5% lighter than sea water: dropped in, it plunges and takes
+            // many seconds to come back up, so this one starts at the surface.
+            PhysicsActor plain = m_physics.AddPrimShape("plain/3", PrimitiveBaseShape.CreateBox(), new Vector3(140f, 128f, Water),
+                Vector3.One, Quaternion.Identity, true, false, 0, 7103);
+            RunFor(8000);
+            TestContext.WriteLine("wood {0:F2}, plain {1:F2}, stone {2:F2} (water {3})", wood.Position.Z, plain.Position.Z, stone.Position.Z, Water);
+            // Wood 500 in water 1025 sits 0.49 m deep, so its centre is just above the surface.
+            Assert.AreEqual(Water + 0.5f - 500f / 1025f, wood.Position.Z, 0.08f, "wood floats about half under");
+            Assert.AreEqual(Water + 0.5f - 1000f / 1025f, plain.Position.Z, 0.08f, "a default prim floats low, nearly all under");
+            Assert.AreEqual(0.5f, stone.Position.Z, 0.1f, "stone sinks to the sea floor");
+        }
+
+        [Test]
+        public void WithoutFloatByDensityEverythingSinksAsBefore()
+        {
+            m_physics = MakeScene(false);
+            PhysicsActor wood = DropCube("wood/4", 500f, 7104);
+            RunFor(5000);
+            Assert.AreEqual(0.5f, wood.Position.Z, 0.1f, "no water force unless FloatByDensity is on");
+        }
+
+        [Test]
+        public void ByDensityWoodBobsAndTiltsOnWaves()
+        {
+            m_physics = MakeScene(true, 0.8f, floatByDensity: true);
+            PhysicsActor raft = m_physics.AddPrimShape("raft/5", PrimitiveBaseShape.CreateBox(), new Vector3(128f, 128f, Water + 1f),
+                new Vector3(3f, 3f, 0.3f), Quaternion.Identity, true, false, 0, 7105);
+            raft.Density = 400f;
+            RunFor(4000);
+            float min = float.MaxValue, max = float.MinValue;
+            double tilt = 0;
+            for (int i = 0; i < 300; i++)
+            {
+                Step();
+                Vector3 p = raft.Position;
+                min = Math.Min(min, p.Z);
+                max = Math.Max(max, p.Z);
+                tilt = Math.Max(tilt, Angle(Vector3.UnitZ * raft.Orientation, Vector3.UnitZ));
+            }
+            TestContext.WriteLine("raft Z {0:F2}..{1:F2}, most tilt {2:F1} deg", min, max, tilt * 57.3);
+            Assert.Greater(max - min, 0.2f, "a raft goes up and down with the waves");
+            Assert.Greater(tilt, 0.03, "and tilts with them");
+            Assert.Less(Math.Abs((min + max) / 2f - Water), 1.0f, "and stays at the surface");
         }
 
         private static double Angle(Vector3 a, Vector3 b)

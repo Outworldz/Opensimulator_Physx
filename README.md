@@ -82,6 +82,14 @@ All settings are optional. Put them in a `[PhysX]` section:
     ; Use the region environment's water ripple direction instead of WaveDirection,
     ; so the physics waves travel the way the viewer's ripples move. Checked every 30 s.
     WavesFromEnvironment = true
+
+    ; Physical prims float or sink in water by their density (llSetPhysicsMaterial),
+    ; Archimedes style, and ride the waves. Off by default: as in other engines,
+    ; only vehicles and llSetBuoyancy lift things. Default prims (density 1000)
+    ; float low; wood (500) floats half out; stone (2500) sinks.
+    FloatByDensity = false
+    ; Water density, kg/m^3. Sea water is 1025, fresh water 1000.
+    WaterDensity = 1025
 ```
 
 An out-of-range `WorkerThreads` value is clamped, and the log shows a warning.

@@ -188,6 +188,11 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         private float m_waveStyle = 0.2f;
         private float m_waveDirection = 90f;
         private bool m_wavesFromEnvironment = true;
+
+        // [PhysX] FloatByDensity: physical prims float or sink in water by their
+        // density (Archimedes), against this water density in kg/m^3.
+        private bool m_floatByDensity;
+        private float m_waterDensity = 1025f;
         private double m_nextWaveDirectionCheck;
         private double m_regionOriginX;
         private double m_regionOriginY;
@@ -200,6 +205,13 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
         /// <summary>Mean water height, without waves.</summary>
         internal float WaterLevel { get { return m_waterLevel; } }
+
+        internal bool FloatByDensity { get { return m_floatByDensity; } }
+
+        internal float WaterDensity { get { return m_waterDensity; } }
+
+        /// <summary>Highest the water surface can be anywhere: the level plus the highest crest.</summary>
+        internal float WaterTop { get { return m_waves == null ? m_waterLevel : m_waterLevel + m_waves.MaxHeight; } }
 
         /// <summary>Water surface height at a region x,y, waves included.</summary>
         public float WaterHeightAt(float x, float y)
@@ -255,6 +267,9 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                     m_log.WarnFormat("[PHYSX] {0}: WorkerThreads {1} is out of range 0..{2}, using {3}",
                         PhysicsSceneName, wanted, Environment.ProcessorCount, clamped);
                 workerThreads = (uint)clamped;
+
+                m_floatByDensity = physicsconfig.GetBoolean("FloatByDensity", m_floatByDensity);
+                m_waterDensity = Math.Max(1f, physicsconfig.GetFloat("WaterDensity", m_waterDensity));
 
                 if (physicsconfig.GetBoolean("Waves", false))
                 {
