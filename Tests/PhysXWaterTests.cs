@@ -309,6 +309,19 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             Assert.IsNull(m_physics.WaveFeatures());
         }
 
+        [Test]
+        public void WaveViewersAreKnownByName()
+        {
+            string[] names = { "DreamStorm", "Water" };
+            Assert.IsTrue(PhysXScene.ViewerDrawsWaves("Firestorm-DreamStorm 7.2.5.81390", names));
+            Assert.IsTrue(PhysXScene.ViewerDrawsWaves("Firestorm-Water 7.2.5.81385", names));
+            Assert.IsTrue(PhysXScene.ViewerDrawsWaves("firestorm-dreamstorm 7.2.5", names));
+            Assert.IsFalse(PhysXScene.ViewerDrawsWaves("Firestorm-Releasex64 7.2.2.79439", names));
+            Assert.IsFalse(PhysXScene.ViewerDrawsWaves("Singularity 1.8.9", names));
+            Assert.IsFalse(PhysXScene.ViewerDrawsWaves("", names));
+            Assert.IsFalse(PhysXScene.ViewerDrawsWaves(null, names));
+        }
+
         private void Step()
         {
             Thread.Sleep(20);

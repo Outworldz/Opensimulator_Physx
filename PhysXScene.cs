@@ -191,6 +191,16 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         private bool m_wavesFromEnvironment = true;
         private ISimulatorFeaturesModule m_simFeatures;
 
+        // [PhysX] WaveViewerWarning: on a waves region, a visitor whose viewer does not draw the waves gets a
+        // popup with a download link, once per visit. A viewer draws them when its name holds one of
+        // WaveViewerNames (DreamStorm reports "Firestorm-DreamStorm", the first build "Firestorm-Water").
+        private bool m_viewerWarning = true;
+        private string m_viewerUrl = "https://github.com/Outworldz/DreamStorm/releases";
+        private string m_viewerMessage = "This region uses the DreamStorm viewer to make water. Download it here:";
+        private string[] m_viewerNames = { "DreamStorm", "Water" };
+        private readonly HashSet<UUID> m_viewerWarned = new HashSet<UUID>();
+        private const int ViewerWarningDelayMs = 5000;
+
         // [PhysX] FloatByDensity: physical prims float or sink in water by their
         // density (Archimedes), against this water density in kg/m^3.
         private bool m_floatByDensity;
@@ -281,6 +291,11 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                     m_waveStyle = physicsconfig.GetFloat("WaveStyle", m_waveStyle);
                     m_waveDirection = physicsconfig.GetFloat("WaveDirection", m_waveDirection);
                     m_wavesFromEnvironment = physicsconfig.GetBoolean("WavesFromEnvironment", m_wavesFromEnvironment);
+                    m_viewerWarning = physicsconfig.GetBoolean("WaveViewerWarning", m_viewerWarning);
+                    m_viewerUrl = physicsconfig.GetString("WaveViewerUrl", m_viewerUrl);
+                    m_viewerMessage = physicsconfig.GetString("WaveViewerMessage", m_viewerMessage);
+                    string names = physicsconfig.GetString("WaveViewerNames", string.Join(",", m_viewerNames));
+                    m_viewerNames = names.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
                     m_waves = new PhysXWaves(m_waveHeight, m_waveStyle, m_waveDirection);
                     if (!m_waves.Enabled)
                         m_waves = null;
@@ -337,6 +352,12 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             if (m_simFeatures != null)
                 m_simFeatures.OnSimulatorFeaturesRequest += OnSimulatorFeaturesRequest;
 
+            if (m_waves != null && m_viewerWarning)
+            {
+                m_frameWorkScene.EventManager.OnMakeRootAgent += OnMakeRootAgent;
+                m_frameWorkScene.EventManager.OnRemovePresence += OnRemovePresence;
+            }
+
             m_frameWorkScene.PhysicsEnabled = true;
         }
 
@@ -381,6 +402,68 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             waves["Style"] = OSD.FromReal(m_waveStyle);
             waves["Direction"] = OSD.FromReal(m_waveDirection);
             return waves;
+        }
+
+        /// <summary>
+        /// True when the viewer string (e.g. "Firestorm-DreamStorm 7.2.5.81390") names a viewer that draws the
+        /// waves. A blank string is unknown and gets the warning.
+        /// </summary>
+        public static bool ViewerDrawsWaves(string viewer, string[] names)
+        {
+            if (string.IsNullOrEmpty(viewer) || names == null)
+                return false;
+            foreach (string name in names)
+            {
+                if (viewer.IndexOf(name, StringComparison.OrdinalIgnoreCase) >= 0)
+                    return true;
+            }
+            return false;
+        }
+
+        // An avatar arrived (login, teleport or border crossing). Wait for the viewer to settle, then warn once.
+        private void OnMakeRootAgent(ScenePresence sp)
+        {
+            if (sp == null || sp.IsNPC || sp.IsChildAgent)
+                return;
+            UUID agentID = sp.UUID;
+            lock (m_viewerWarned)
+            {
+                if (!m_viewerWarned.Add(agentID))
+                    return;
+            }
+
+            AgentCircuitData circuit = m_frameWorkScene.AuthenticateHandler.GetAgentCircuitData(agentID);
+            string viewer = circuit?.Viewer ?? string.Empty;
+            if (ViewerDrawsWaves(viewer, m_viewerNames))
+                return;
+
+            System.Threading.Tasks.Task.Delay(ViewerWarningDelayMs).ContinueWith(_ =>
+            {
+                try
+                {
+                    ScenePresence still = m_frameWorkScene.GetScenePresence(agentID);
+                    if (still == null || still.IsChildAgent)
+                        return;
+                    IDialogModule dialog = m_frameWorkScene.RequestModuleInterface<IDialogModule>();
+                    if (dialog == null)
+                        return;
+                    dialog.SendUrlToUser(agentID, "DreamGrid OceanMotion", UUID.Zero, UUID.Zero, false,
+                        m_viewerMessage, m_viewerUrl);
+                    m_log.InfoFormat("[PHYSX] {0}: told {1} ({2}) to get the wave viewer",
+                        PhysicsSceneName, still.Name, viewer);
+                }
+                catch (Exception e)
+                {
+                    m_log.WarnFormat("[PHYSX] {0}: wave viewer warning failed: {1}", PhysicsSceneName, e.Message);
+                }
+            });
+        }
+
+        // Gone from this region: the next visit warns again.
+        private void OnRemovePresence(UUID agentID)
+        {
+            lock (m_viewerWarned)
+                m_viewerWarned.Remove(agentID);
         }
 
         // Sent to each viewer as SimulatorFeatures OpenSimExtras.PhysXWaves.
@@ -599,6 +682,11 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             {
                 m_simFeatures.OnSimulatorFeaturesRequest -= OnSimulatorFeaturesRequest;
                 m_simFeatures = null;
+            }
+            if (m_frameWorkScene != null)
+            {
+                m_frameWorkScene.EventManager.OnMakeRootAgent -= OnMakeRootAgent;
+                m_frameWorkScene.EventManager.OnRemovePresence -= OnRemovePresence;
             }
             lock (m_simLock)
             {

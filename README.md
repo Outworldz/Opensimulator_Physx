@@ -83,6 +83,13 @@ All settings are optional. Put them in a `[PhysX]` section:
     ; Use the region environment's water ripple direction instead of WaveDirection,
     ; so the physics waves travel the way the viewer's ripples move. Checked every 30 s.
     WavesFromEnvironment = true
+    ; On a waves region, a visitor whose viewer does not draw the waves gets a popup
+    ; with a download button, once per visit. A viewer draws them when its name
+    ; (as sent at login) contains one of WaveViewerNames.
+    WaveViewerWarning = true
+    WaveViewerNames = DreamStorm,Water
+    WaveViewerUrl = https://github.com/Outworldz/DreamStorm/releases
+    WaveViewerMessage = This region uses the DreamStorm viewer to make water. Download it here:
 
     ; Physical prims float or sink in water by their density (llSetPhysicsMaterial),
     ; Archimedes style, and ride the waves. Off by default: as in other engines,
