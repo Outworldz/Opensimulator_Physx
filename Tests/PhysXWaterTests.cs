@@ -48,7 +48,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
 
         private PhysXScene m_physics;
 
-        private PhysXScene MakeScene(bool waves, float style = 0.2f, bool floatByDensity = false)
+        private PhysXScene MakeScene(bool waves, float style = 0.2f, bool floatByDensity = false, bool scriptWaterWaves = false)
         {
             IConfigSource config = new IniConfigSource();
             IConfig startup = config.AddConfig("Startup");
@@ -59,6 +59,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             physx.Set("WaveHeight", 2f);
             physx.Set("WaveStyle", style);
             physx.Set("FloatByDensity", floatByDensity);
+            physx.Set("ScriptWaterWaves", scriptWaterWaves);
 
             RegionInfo info = new RegionInfo();
             info.RegionName = "PhysXWaterRegion";
@@ -96,6 +97,25 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             m_physics = MakeScene(false);
             Assert.AreEqual(Water, m_physics.WaterHeightAt(10f, 200f));
             Assert.AreEqual(Vector3.UnitZ, m_physics.WaterNormalAt(10f, 200f));
+        }
+
+        [Test]
+        public void ScriptWaterIsFlatUnlessScriptWaterWavesIsOn()
+        {
+            m_physics = MakeScene(true);
+            Assert.IsNaN(m_physics.ScriptWaterHeightAt(10f, 200f), "switch off: llWater keeps the region level");
+            m_physics.Dispose();
+
+            m_physics = MakeScene(false, scriptWaterWaves: true);
+            Assert.IsNaN(m_physics.ScriptWaterHeightAt(10f, 200f), "no waves: llWater keeps the region level");
+        }
+
+        [Test]
+        public void ScriptWaterWavesGivesTheHeightThePhysicsUses()
+        {
+            m_physics = MakeScene(true, scriptWaterWaves: true);
+            for (float x = 0; x < RegionSize; x += 17f)
+                Assert.AreEqual(m_physics.WaterHeightAt(x, 77f), m_physics.ScriptWaterHeightAt(x, 77f));
         }
 
         [Test]

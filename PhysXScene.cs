@@ -205,6 +205,10 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         // density (Archimedes), against this water density in kg/m^3.
         private bool m_floatByDensity;
         private float m_waterDensity = 1025f;
+
+        // [PhysX] ScriptWaterWaves: llWater returns the wave height instead of the flat
+        // level. A test switch for wave diagnostics; SL content expects flat llWater.
+        private bool m_scriptWaterWaves;
         private double m_nextWaveDirectionCheck;
         private double m_regionOriginX;
         private double m_regionOriginY;
@@ -241,6 +245,14 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             if (m_waves == null)
                 return Vector3.UnitZ;
             return m_waves.NormalAt(m_regionOriginX + x, m_regionOriginY + y, m_waveTime);
+        }
+
+        /// <summary>llWater's height: the waves the physics uses, when ScriptWaterWaves is on.</summary>
+        public override float ScriptWaterHeightAt(float x, float y)
+        {
+            if (!m_scriptWaterWaves || m_waves == null)
+                return float.NaN;
+            return WaterHeightAt(x, y);
         }
 
         internal float Gravity { get { return m_gravity; } }
@@ -284,6 +296,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
                 m_floatByDensity = physicsconfig.GetBoolean("FloatByDensity", m_floatByDensity);
                 m_waterDensity = Math.Max(1f, physicsconfig.GetFloat("WaterDensity", m_waterDensity));
+                m_scriptWaterWaves = physicsconfig.GetBoolean("ScriptWaterWaves", m_scriptWaterWaves);
 
                 if (physicsconfig.GetBoolean("Waves", false))
                 {
@@ -324,7 +337,11 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             m_log.InfoFormat("[PHYSX] {0}: scene created, step {1} s, {2} worker thread(s)",
                 PhysicsSceneName, m_fixedStep, workerThreads);
             if (m_waves != null)
+            {
                 m_log.InfoFormat("[PHYSX] {0}: sea waves on, crests up to {1} m", PhysicsSceneName, m_waves.MaxHeight);
+                if (m_scriptWaterWaves)
+                    m_log.InfoFormat("[PHYSX] {0}: ScriptWaterWaves on: llWater returns the wave height (test switch)", PhysicsSceneName);
+            }
         }
 
         public void RegionLoaded()
