@@ -99,6 +99,16 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         // The water height under a flying avatar last step, while it rides the sea.
         private float m_lastWater = float.NaN;
 
+        // Hover drift probe (field report 2026-11-20: a hovering avatar slowly climbs over minutes). While the
+        // avatar flies with no input, compares how far it really moved up with how far it was asked to move,
+        // every ProbeSteps steps, and logs it when it moved. Asked = our own displacement (target velocity, the
+        // waves); the rest is the controller itself.
+        private const int ProbeSteps = 500;          // 10 s at 50 Hz
+        private int m_probeSteps;
+        private float m_probeStartZ;
+        private float m_probeAsked;
+        private byte m_probeFlags;
+
         // Collision event reporting, same scheme as ubOde: contacts accumulate
         // per step and are sent every m_eventSubscription ms; after the last
         // contact one empty update tells the presence the collision ended.
@@ -221,6 +231,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 m_velocity.Z = 0f;
             m_position = newPosition;
 
+            ProbeHover(displacement.Z, flags, dt);
+
             if (m_groundContact && !m_loggedFirstLanding)
             {
                 m_loggedFirstLanding = true;
@@ -248,6 +260,38 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 }
                 SendCollisions((int)(dt * 1000f));
             }
+        }
+
+        /// <summary>
+        /// The hover drift probe: see m_probeSteps. A flying avatar with no input should not move; if over 10 s it
+        /// moved more than 1 cm up or down, says how much of that we asked for.
+        /// </summary>
+        private void ProbeHover(float askedZ, byte flags, float dt)
+        {
+            bool idle = m_flying && Math.Abs(m_targetVelocity.Z) < 0.01f &&
+                        Math.Abs(m_targetVelocity.X) < 0.01f && Math.Abs(m_targetVelocity.Y) < 0.01f;
+            if (!idle)
+            {
+                m_probeSteps = 0;
+                return;
+            }
+            if (m_probeSteps == 0)
+            {
+                m_probeStartZ = m_position.Z - askedZ;     // where it was before this step
+                m_probeAsked = 0f;
+                m_probeFlags = 0;
+            }
+            m_probeAsked += askedZ;
+            m_probeFlags |= flags;
+            if (++m_probeSteps < ProbeSteps)
+                return;
+
+            float rose = m_position.Z - m_probeStartZ;
+            if (Math.Abs(rose) > 0.01f)
+                m_log.InfoFormat("[PHYSX] {0} hovering: moved {1:+0.000;-0.000} m up in {2:F0} s, asked {3:+0.000;-0.000} m, controller {4:+0.000;-0.000} m; z {5:F3}, terrain {6:F2}, waves {7}, flags seen {8}, target {9}",
+                    Name, rose, m_probeSteps * dt, m_probeAsked, rose - m_probeAsked, m_position.Z,
+                    m_scene.TerrainHeightAt(m_position.X, m_position.Y), m_scene.HasWaves, m_probeFlags, m_targetVelocity);
+            m_probeSteps = 0;
         }
 
         /// <summary>
