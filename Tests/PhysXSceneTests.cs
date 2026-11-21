@@ -1054,6 +1054,98 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
         }
 
         /// <summary>Simulate for about the given wall time; the scene's accumulator needs real time to pass.</summary>
+        /// <summary>A PhysX scene with waves on (2 m, short chop), flat land at landZ and the water at 20 m</summary>
+        private static PhysXScene WavesScene(float landZ)
+        {
+            IConfigSource config = new IniConfigSource();
+            config.AddConfig("Startup").Set("meshing", "ubODEMeshmerizer");
+            IConfig px = config.AddConfig("PhysX");
+            px.Set("Waves", true);
+            px.Set("WaveHeight", 2f);
+            px.Set("WaveStyle", 0f);
+
+            RegionInfo info = new RegionInfo();
+            info.RegionName = "PhysXWavesRegion";
+            info.RegionSizeX = info.RegionSizeY = RegionSize;
+            info.RegionSizeZ = Constants.RegionHeight;
+            Scene scene = new Scene(info);
+            INonSharedRegionModule mesher = new ubMeshmerizer();
+            mesher.Initialise(config);
+            mesher.AddRegion(scene);
+            mesher.RegionLoaded(scene);
+
+            PhysXScene physics = new PhysXScene(scene, config, "PhysX", "test");
+            physics.RegionLoaded();
+            physics.SetWaterLevel(20f);
+            float[] heights = new float[RegionSize * RegionSize];
+            for (int i = 0; i < heights.Length; i++)
+                heights[i] = landZ;
+            physics.SetTerrain(heights);
+            return physics;
+        }
+
+        private static void RunFor(PhysXScene physics, int milliseconds)
+        {
+            for (int elapsed = 0; elapsed < milliseconds; elapsed += 20)
+            {
+                Thread.Sleep(20);
+                physics.Simulate(0.02f);
+            }
+        }
+
+        [Test]
+        public void FlyingAvatarOverLandInWavesDoesNotClimb()
+        {
+            // Field report 2026-11-20: hovering in a house on a low island with waves on, the avatar slowly climbed.
+            // It rode the waves from the step-to-step change of the water: a falling wave was stopped by the floor,
+            // and the rise after it lifted the avatar the whole way again, so every wave left it higher.
+            PhysXScene physics = WavesScene(20.5f);
+            try
+            {
+                Vector3 size = new Vector3(0.45f, 0.6f, 1.8f);
+                float startZ = 20.5f + size.Z / 2f + 0.05f;
+                PhysicsActor avatar = physics.AddAvatar("Hoverer", new Vector3(128f, 128f, startZ), Vector3.Zero, size, true);
+
+                RunFor(physics, 25000);
+                Assert.AreEqual(startZ, avatar.Position.Z, 0.15f, "an avatar hovering over land must not climb on the waves");
+                physics.RemoveAvatar(avatar);
+            }
+            finally
+            {
+                physics.Dispose();
+            }
+        }
+
+        [Test]
+        public void FlyingAvatarOverOpenWaterRidesTheWaves()
+        {
+            PhysXScene physics = WavesScene(0f);
+            try
+            {
+                Vector3 size = new Vector3(0.45f, 0.6f, 1.8f);
+                PhysicsActor avatar = physics.AddAvatar("Rider", new Vector3(128f, 128f, 20f), Vector3.Zero, size, true);
+                RunFor(physics, 500);
+                float offset = avatar.Position.Z - physics.WaterHeightAt(128f, 128f);
+
+                float low = float.MaxValue, high = float.MinValue, worst = 0f;
+                for (int i = 0; i < 40; i++)
+                {
+                    RunFor(physics, 500);
+                    float z = avatar.Position.Z;
+                    low = Math.Min(low, z);
+                    high = Math.Max(high, z);
+                    worst = Math.Max(worst, Math.Abs(z - physics.WaterHeightAt(128f, 128f) - offset));
+                }
+                Assert.Greater(high - low, 0.2f, "over open water a hovering avatar must go up and down with the waves");
+                Assert.Less(worst, 0.15f, "it must keep its height above the water, not drift away from it");
+                physics.RemoveAvatar(avatar);
+            }
+            finally
+            {
+                physics.Dispose();
+            }
+        }
+
         private void RunFor(int milliseconds)
         {
             for (int elapsed = 0; elapsed < milliseconds; elapsed += 20)

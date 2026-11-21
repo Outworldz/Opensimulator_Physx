@@ -96,8 +96,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         private readonly IntPtr[] m_overlapHits = new IntPtr[32];
         private bool m_loggedFirstLanding;
 
-        // The water height under a flying avatar last step, while it rides the sea.
-        private float m_lastWater = float.NaN;
+        // While a flying avatar rides the sea: its height above the water, kept wave after wave. NaN when not riding.
+        private float m_rideHeight = float.NaN;
 
         // Hover drift probe (field report 2026-11-20: a hovering avatar slowly climbs over minutes). While the
         // avatar flies with no input, compares how far it really moved up with how far it was asked to move,
@@ -168,16 +168,30 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 m_verticalVelocity * dt);
 
             // A flying avatar at the sea surface that is not climbing or diving
-            // rides the waves: it moves up and down with the water under it.
+            // rides the waves: it keeps the height above the water it had when the
+            // ride began. It used to add the water's step-to-step change instead,
+            // and over land a falling wave was stopped by the floor while the rise
+            // after it lifted the avatar the whole way: every wave left it higher
+            // (field report 2026-11-20, a house on a low island, 1 m in 25 s in the
+            // test). Only over open water: no land above the sea under it, and
+            // nothing touched in the last ContactGraceSteps.
+            float water = float.NaN;
             if (m_flying && m_scene.HasWaves && Math.Abs(m_targetVelocity.Z) < 0.1f)
             {
-                float water = m_scene.WaterHeightAt(m_position.X, m_position.Y);
-                if (!float.IsNaN(m_lastWater) && Math.Abs(m_position.Z - water) < m_size.Z)
-                    displacement.Z += water - m_lastWater;
-                m_lastWater = water;
+                float here = m_scene.WaterHeightAt(m_position.X, m_position.Y);
+                bool openWater = m_scene.TerrainHeightAt(m_position.X, m_position.Y) < here - m_size.Z &&
+                                 m_stepsSinceContact >= ContactGraceSteps;
+                if (openWater && Math.Abs(m_position.Z - here) < m_size.Z)
+                    water = here;
             }
+            if (float.IsNaN(water))
+                m_rideHeight = float.NaN;
             else
-                m_lastWater = float.NaN;
+            {
+                if (float.IsNaN(m_rideHeight))
+                    m_rideHeight = m_position.Z - water;     // the height above the water to keep
+                displacement.Z += water + m_rideHeight - m_position.Z;
+            }
 
             // Keep a grounded or falling avatar probing the floor every step,
             // but never shorten an upward move (a jump).
