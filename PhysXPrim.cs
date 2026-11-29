@@ -58,6 +58,10 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         private IntPtr m_actor;
         private IntPtr m_shape;
         private bool m_isDynamic;
+        // Whether the object's shapes, root or linked, include a triangle mesh or a hull.
+        // Only those change when volume detect goes on or off; a box or sphere does not.
+        private bool m_hasTriMesh;
+        private bool m_hasHull;
 
         // Linksets (physical only; OpenSim links nothing else). A child owns no
         // actor: its shape rides on the root's actor at a local pose, as in
@@ -177,8 +181,12 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             // Only a moving body is a convex hull. A still one keeps its full mesh even when set to
             // Convex Hull, as in Bullet (BSShapeCollection.CreateGeomMeshOrHull): one hull around a whole
             // mesh left avatars standing on air above fly_island1_ground_0 in Outworldz Welcome.
-            bool convex = m_isDynamic;
+            // A volume detect is a hull too: PhysX refuses a trigger on a triangle mesh
+            // ("triangle mesh and heightfield triggers are not supported") and the trigger never fires.
+            bool convex = m_isDynamic || m_isVolumeDetect;
             m_shape = PhysXShapes.Build(m_api, m_scene.Mesher, Name, m_pbs, m_size, convex, out string kind);
+            m_hasTriMesh = kind.StartsWith("trimesh");
+            m_hasHull = kind.StartsWith("convex");
             if (m_shape == IntPtr.Zero)
                 return;
             if (kind == PhysXShapes.MeshFailed)
@@ -230,7 +238,11 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             {
                 m_scene.RegisterActor(m_actor, this);
                 foreach (PhysXPrim child in m_children)
-                    child.AttachTo(this, convex, shapeKind);
+                {
+                    string built = child.AttachTo(this, convex, shapeKind);
+                    m_hasTriMesh |= built.StartsWith("trimesh");
+                    m_hasHull |= built.StartsWith("convex");
+                }
                 if (m_isDynamic && m_children.Count > 0)
                     m_api.SetBodyMass(m_actor, TotalMass);
             }
@@ -261,7 +273,10 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             PhysXApi.ShapeKind after = ShapeKind;
             if (after == before)
                 return;
-            if (m_actor == IntPtr.Zero || m_shape == IntPtr.Zero || m_isDynamic)
+            // Into or out of volume detect, a mesh prim swaps its triangle mesh for a hull or back.
+            bool convex = m_isDynamic || after == PhysXApi.ShapeKind.VolumeDetect;
+            if (m_actor == IntPtr.Zero || m_shape == IntPtr.Zero || m_isDynamic
+                || (convex ? m_hasTriMesh : m_hasHull))
             {
                 BuildActor();
                 return;
@@ -276,16 +291,17 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         }
 
         /// <summary>Build this child's shape onto the root's actor. Called under the scene lock.</summary>
-        private void AttachTo(PhysXPrim root, bool convex, PhysXApi.ShapeKind kind)
+        private string AttachTo(PhysXPrim root, bool convex, PhysXApi.ShapeKind kind)
         {
             m_shape = PhysXShapes.Build(m_api, m_scene.Mesher, Name, m_pbs, m_size, convex, out string built);
             if (m_shape == IntPtr.Zero)
-                return;
+                return built;
             if (built == PhysXShapes.MeshFailed)
                 RequestMeshAsset();
             m_api.SetShapeKind(m_shape, kind);
             m_api.SetShapeMaterial(m_shape, m_friction, m_restitution);
             m_api.AttachShape(root.m_actor, m_shape, m_localPos, m_localRot);
+            return built;
         }
 
         // The mesh or sculpt asset already asked for, so a mesh that stays bad is asked for once
