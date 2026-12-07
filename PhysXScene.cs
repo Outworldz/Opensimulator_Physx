@@ -297,7 +297,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         }
 
         /// <summary>
-        /// Tell every viewer in the region the new waves: generic message PhysXWaves with
+        /// Tell every viewer in or next to the region the new waves: generic message PhysXWaves with
         /// [height, style, direction] as invariant-culture text; height 0 = flat. Viewers without the
         /// wave patch ignore it; arrivals get the same numbers from SimulatorFeatures.
         /// </summary>
@@ -311,7 +311,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             };
             try
             {
-                m_frameWorkScene.ForEachRootScenePresence(delegate (ScenePresence sp)
+                // child agents too: a viewer next door draws this region's sea as well
+                m_frameWorkScene.ForEachScenePresence(delegate (ScenePresence sp)
                 {
                     if (!sp.IsNPC)
                         sp.ControllingClient.SendGenericMessage(WavesGenericMessage, UUID.Zero, message);
