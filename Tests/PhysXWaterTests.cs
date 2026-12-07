@@ -452,6 +452,37 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
         }
 
         [Test]
+        public void TheSceneSendsItsWakePingsItself()
+        {
+            m_physics = MakeScene(false, floatByDensity: true);
+            Assert.AreEqual(0, m_physics.TakeWakeMessages().Count, "no pings, no message");
+            PhysicsActor cube = m_physics.AddPrimShape("cube/5", PrimitiveBaseShape.CreateBox(), new Vector3(131f, 128f, Water + 4f),
+                new Vector3(0.5f, 0.5f, 0.5f), Quaternion.Identity, true, false, 0, 7205);
+            cube.Density = 500f;
+            RunFor(2000);
+            Assert.AreNotEqual(Water, m_physics.WaterHeightAt(129.5f, 128f), "the splash made ripples");
+            Assert.AreEqual(0, m_physics.TakeWakeMessages().Count, "and Simulate already sent them to viewers");
+        }
+
+        [Test]
+        public void AWakePingIsSentAsRegionMetresWithADot()
+        {
+            System.Globalization.CultureInfo before = System.Globalization.CultureInfo.CurrentCulture;
+            System.Globalization.CultureInfo.CurrentCulture = new System.Globalization.CultureInfo("de-DE");
+            try
+            {
+                PhysXWakeField.WakeRecord p = new PhysXWakeField.WakeRecord
+                    { X = 256000 + 131.25, Y = 256000 + 7.5, Time = 1800000000.125, K = 2.0944, Speed = 1.08, Width = 1.05, Amp = 0.2 };
+                string text = PhysXScene.FormatWakePing(p, 256000, 256000, 20f);
+                Assert.AreEqual("131.25 7.50 1800000000.125 2.0944 1.08 1.05 0.2 20", text);
+            }
+            finally
+            {
+                System.Globalization.CultureInfo.CurrentCulture = before;
+            }
+        }
+
+        [Test]
         public void APrimDroppedInRocksAFloatingRaft()
         {
             float calm = RaftSwingAfterADrop(0f);

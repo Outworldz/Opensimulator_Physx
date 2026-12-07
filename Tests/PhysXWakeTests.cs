@@ -120,6 +120,36 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             Assert.AreEqual(0f, wake.HeightAt(0, 0, T0 + 1, 0));
         }
 
+        [Test]
+        public void NewPingsAreHandedOutOnce()
+        {
+            PhysXWakeField wake = new PhysXWakeField(20f);
+            long cursor = 0;
+            var got = new System.Collections.Generic.List<PhysXWakeField.WakeRecord>();
+            wake.CopySince(ref cursor, got, 64);
+            Assert.AreEqual(0, got.Count, "nothing yet");
+
+            for (int i = 0; i < 5; i++)
+                wake.AddWake(i, 0, T0 + i, 5f, 5f, 0.25f, 1, 1f);
+            wake.CopySince(ref cursor, got, 3);
+            Assert.AreEqual(3, got.Count, "no more than asked for");
+            Assert.AreEqual(0.0, got[0].X, "oldest first");
+            got.Clear();
+            wake.CopySince(ref cursor, got, 64);
+            Assert.AreEqual(2, got.Count, "the rest");
+            Assert.AreEqual(4.0, got[1].X);
+            got.Clear();
+            wake.CopySince(ref cursor, got, 64);
+            Assert.AreEqual(0, got.Count, "each ping once");
+
+            // After a full buffer has gone round, only pings still kept come out.
+            for (int i = 0; i < PhysXWakeField.Capacity + 10; i++)
+                wake.AddWake(100 + i, 0, T0 + 10, 5f, 5f, 0.25f, 1, 1f);
+            wake.CopySince(ref cursor, got, 1000);
+            Assert.AreEqual(PhysXWakeField.Capacity, got.Count);
+            Assert.AreEqual(110.0, got[0].X);
+        }
+
         [TestCase(4f)]
         [TestCase(6f)]
         [TestCase(8f)]

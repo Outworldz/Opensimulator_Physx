@@ -54,6 +54,12 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         private const float MaxAmp = 2.0f;       // the most one wake or splash can be, before WakeScale
         private const double RingWidth = 0.35;     // ring thickness, in wavelengths; wider blurs the V
 
+        /// <summary>One ping as a viewer needs it to draw the same ring.</summary>
+        public struct WakeRecord
+        {
+            public double X, Y, Time, K, Speed, Width, Amp;
+        }
+
         private struct Ping
         {
             public double X, Y, Time;
@@ -69,6 +75,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         private int m_next;
         private int m_count;
         private double m_ampSum;
+        private long m_added;      // pings ever added; the newest one's number
 
         /// <summary>Seconds a ring lasts.</summary>
         public float Life { get; }
@@ -128,6 +135,26 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 m_pings[m_next] = new Ping { X = x, Y = y, Time = time, K = k, Speed = speed, Width = width, Amp = amp, Owner = owner };
                 m_ampSum += amp;
                 m_next = (m_next + 1) % Capacity;
+                m_added++;
+            }
+        }
+
+        /// <summary>
+        /// Live pings added after cursor, oldest first, at most max of them; cursor moves to the last
+        /// one copied. Start with cursor 0. Pings already replaced or pruned are skipped.
+        /// </summary>
+        public void CopySince(ref long cursor, System.Collections.Generic.List<WakeRecord> into, int max)
+        {
+            lock (m_lock)
+            {
+                long oldest = m_added - m_count + 1;
+                long first = Math.Max(cursor + 1, oldest);
+                for (long n = first; n <= m_added && into.Count < max; n++)
+                {
+                    ref Ping p = ref m_pings[(int)((m_next - 1 - (m_added - n)) % Capacity + Capacity) % Capacity];
+                    into.Add(new WakeRecord { X = p.X, Y = p.Y, Time = p.Time, K = p.K, Speed = p.Speed, Width = p.Width, Amp = p.Amp });
+                    cursor = n;
+                }
             }
         }
 

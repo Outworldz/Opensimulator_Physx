@@ -220,6 +220,16 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         /// <summary>Seconds between the pings a moving object drops on the water.</summary>
         internal const float WakeInterval = 0.25f;
 
+        /// <summary>
+        /// The generic message a patched viewer gets with new wake pings, twice a second: one string per
+        /// ping, "x y time k speed width amp life" (region metres, Unix seconds), invariant culture.
+        /// </summary>
+        public const string WakeGenericMessage = "PhysXWake";
+        private const double WakeSendInterval = 0.5;
+        private const int WakePingsPerMessage = 64;
+        private long m_wakeSentCursor;
+        private double m_nextWakeSend;
+
         // [PhysX] ScriptWaterWaves: llWater returns the wave height instead of the flat
         // level. A test switch for wave diagnostics; SL content expects flat llWater.
         private bool m_scriptWaterWaves;
@@ -372,6 +382,61 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             catch (Exception e)
             {
                 m_log.WarnFormat("[PHYSX] {0}: could not send the new waves to viewers: {1}", PhysicsSceneName, e.Message);
+            }
+        }
+
+        /// <summary>
+        /// New wake pings since the last call, as PhysXWake message strings, at most
+        /// WakePingsPerMessage per list. Empty when nothing is new.
+        /// </summary>
+        public List<List<string>> TakeWakeMessages()
+        {
+            List<List<string>> messages = new List<List<string>>();
+            PhysXWakeField wake = m_wake;
+            if (wake == null)
+                return messages;
+            while (true)
+            {
+                List<PhysXWakeField.WakeRecord> pings = new List<PhysXWakeField.WakeRecord>();
+                wake.CopySince(ref m_wakeSentCursor, pings, WakePingsPerMessage);
+                if (pings.Count == 0)
+                    break;
+                List<string> message = new List<string>(pings.Count);
+                foreach (PhysXWakeField.WakeRecord p in pings)
+                    message.Add(FormatWakePing(p, m_regionOriginX, m_regionOriginY, wake.Life));
+                messages.Add(message);
+                if (pings.Count < WakePingsPerMessage)
+                    break;
+            }
+            return messages;
+        }
+
+        /// <summary>One PhysXWake string: "x y time k speed width amp life", x and y in region metres.</summary>
+        public static string FormatWakePing(PhysXWakeField.WakeRecord p, double originX, double originY, float life)
+        {
+            return string.Format(System.Globalization.CultureInfo.InvariantCulture, "{0:F2} {1:F2} {2:F3} {3:G6} {4:G6} {5:G6} {6:G6} {7:G6}",
+                p.X - originX, p.Y - originY, p.Time, p.K, p.Speed, p.Width, p.Amp, life);
+        }
+
+        /// <summary>Send new wake pings to every viewer in or next to the region; viewers without the patch ignore them.</summary>
+        private void SendWakeToViewers()
+        {
+            List<List<string>> messages = TakeWakeMessages();
+            if (messages.Count == 0)
+                return;
+            try
+            {
+                m_frameWorkScene.ForEachScenePresence(delegate (ScenePresence sp)
+                {
+                    if (sp.IsNPC)
+                        return;
+                    foreach (List<string> message in messages)
+                        sp.ControllingClient.SendGenericMessage(WakeGenericMessage, UUID.Zero, message);
+                });
+            }
+            catch (Exception e)
+            {
+                m_log.WarnFormat("[PHYSX] {0}: could not send wakes to viewers: {1}", PhysicsSceneName, e.Message);
             }
         }
 
@@ -772,6 +837,12 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             }
 
             m_frameCount += steps;
+
+            if (m_wake != null && now >= m_nextWakeSend)
+            {
+                m_nextWakeSend = now + WakeSendInterval;
+                SendWakeToViewers();
+            }
 
             // Same convention as ubOde: the fraction of the requested time
             // that was actually simulated, 1.0 when keeping up.
