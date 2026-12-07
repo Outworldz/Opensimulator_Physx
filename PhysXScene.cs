@@ -191,6 +191,12 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         private bool m_wavesFromEnvironment = true;
         private ISimulatorFeaturesModule m_simFeatures;
 
+        // [RemoteAdmin] access_password: physx_set_waves must send it (PhysXWavesRpc).
+        private string m_wavePassword = string.Empty;
+
+        /// <summary>The generic message a patched viewer gets when the waves change live: height, style, direction.</summary>
+        public const string WavesGenericMessage = "PhysXWaves";
+
         // [PhysX] WaveViewerWarning: on a waves region, a visitor whose viewer does not draw the waves gets a
         // popup with a download link, once per visit. A viewer draws them when its name holds one of
         // WaveViewerNames (DreamStorm reports "Firestorm-DreamStorm", the first build "Firestorm-Water").
@@ -227,24 +233,94 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         internal float WaterDensity { get { return m_waterDensity; } }
 
         /// <summary>Highest the water surface can be anywhere: the level plus the highest crest.</summary>
+        // m_waves can be swapped or nulled by physx_set_waves on another thread: read it once into a local.
         internal bool HasWaves { get { return m_waves != null; } }
 
-        internal float WaterTop { get { return m_waves == null ? m_waterLevel : m_waterLevel + m_waves.MaxHeight; } }
+        internal float WaterTop
+        {
+            get
+            {
+                PhysXWaves waves = m_waves;
+                return waves == null ? m_waterLevel : m_waterLevel + waves.MaxHeight;
+            }
+        }
 
         /// <summary>Water surface height at a region x,y, waves included.</summary>
         public float WaterHeightAt(float x, float y)
         {
-            if (m_waves == null)
+            PhysXWaves waves = m_waves;
+            if (waves == null)
                 return m_waterLevel;
-            return m_waterLevel + m_waves.HeightAt(m_regionOriginX + x, m_regionOriginY + y, m_waveTime);
+            return m_waterLevel + waves.HeightAt(m_regionOriginX + x, m_regionOriginY + y, m_waveTime);
         }
 
         /// <summary>Unit normal of the water surface at a region x,y; straight up without waves.</summary>
         public Vector3 WaterNormalAt(float x, float y)
         {
-            if (m_waves == null)
+            PhysXWaves waves = m_waves;
+            if (waves == null)
                 return Vector3.UnitZ;
-            return m_waves.NormalAt(m_regionOriginX + x, m_regionOriginY + y, m_waveTime);
+            return waves.NormalAt(m_regionOriginX + x, m_regionOriginY + y, m_waveTime);
+        }
+
+        /// <summary>The region this physics scene belongs to.</summary>
+        public UUID RegionID { get { return m_frameWorkScene.RegionInfo.RegionID; } }
+
+        /// <summary>Wave height (m) and style (0..1) now in use; height 0 when the sea is flat.</summary>
+        public float WaveHeight { get { return m_waves == null ? 0f : m_waveHeight; } }
+
+        public float WaveStyle { get { return m_waveStyle; } }
+
+        /// <summary>True when password is this instance's non-empty [RemoteAdmin] access_password.</summary>
+        internal bool WavePasswordMatches(string password)
+        {
+            return m_wavePassword.Length > 0 && password == m_wavePassword;
+        }
+
+        /// <summary>
+        /// Change the sea waves while the region runs (physx_set_waves, DreamGrid's Water tab, LSL via
+        /// DreamGrid). Height 0..10 m, 0 = flat; style 0 = swell .. 1 = choppy. Live only: a restart
+        /// goes back to the ini. Viewers in the region with the wave patch are told at once.
+        /// </summary>
+        public void SetWaves(float height, float style)
+        {
+            height = Math.Clamp(height, 0f, 10f);
+            style = Math.Clamp(style, 0f, 1f);
+            PhysXWaves waves = new PhysXWaves(height, style, m_waveDirection);
+            m_waveHeight = height;
+            m_waveStyle = style;
+            // One reference swap: the physics step sees the old sea or the new one, never half of each.
+            m_waves = waves.Enabled ? waves : null;
+            m_log.InfoFormat(System.Globalization.CultureInfo.InvariantCulture, "[PHYSX] {0}: waves now {1:F2} m, style {2:F2} (live)",
+                PhysicsSceneName, WaveHeight, m_waveStyle);
+            SendWavesToViewers();
+        }
+
+        /// <summary>
+        /// Tell every viewer in the region the new waves: generic message PhysXWaves with
+        /// [height, style, direction] as invariant-culture text; height 0 = flat. Viewers without the
+        /// wave patch ignore it; arrivals get the same numbers from SimulatorFeatures.
+        /// </summary>
+        private void SendWavesToViewers()
+        {
+            List<string> message = new List<string>
+            {
+                WaveHeight.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                m_waveStyle.ToString(System.Globalization.CultureInfo.InvariantCulture),
+                m_waveDirection.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            };
+            try
+            {
+                m_frameWorkScene.ForEachRootScenePresence(delegate (ScenePresence sp)
+                {
+                    if (!sp.IsNPC)
+                        sp.ControllingClient.SendGenericMessage(WavesGenericMessage, UUID.Zero, message);
+                });
+            }
+            catch (Exception e)
+            {
+                m_log.WarnFormat("[PHYSX] {0}: could not send the new waves to viewers: {1}", PhysicsSceneName, e.Message);
+            }
         }
 
         /// <summary>llWater's height: the waves the physics uses, when ScriptWaterWaves is on.</summary>
@@ -298,22 +374,26 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 m_waterDensity = Math.Max(1f, physicsconfig.GetFloat("WaterDensity", m_waterDensity));
                 m_scriptWaterWaves = physicsconfig.GetBoolean("ScriptWaterWaves", m_scriptWaterWaves);
 
+                // Read even with Waves off: physx_set_waves can turn the sea on later.
+                m_waveHeight = physicsconfig.GetFloat("WaveHeight", m_waveHeight);
+                m_waveStyle = physicsconfig.GetFloat("WaveStyle", m_waveStyle);
+                m_waveDirection = physicsconfig.GetFloat("WaveDirection", m_waveDirection);
+                m_wavesFromEnvironment = physicsconfig.GetBoolean("WavesFromEnvironment", m_wavesFromEnvironment);
+                m_viewerWarning = physicsconfig.GetBoolean("WaveViewerWarning", m_viewerWarning);
+                m_viewerUrl = physicsconfig.GetString("WaveViewerUrl", m_viewerUrl);
+                m_viewerMessage = physicsconfig.GetString("WaveViewerMessage", m_viewerMessage);
+                string names = physicsconfig.GetString("WaveViewerNames", string.Join(",", m_viewerNames));
+                m_viewerNames = names.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
                 if (physicsconfig.GetBoolean("Waves", false))
                 {
-                    m_waveHeight = physicsconfig.GetFloat("WaveHeight", m_waveHeight);
-                    m_waveStyle = physicsconfig.GetFloat("WaveStyle", m_waveStyle);
-                    m_waveDirection = physicsconfig.GetFloat("WaveDirection", m_waveDirection);
-                    m_wavesFromEnvironment = physicsconfig.GetBoolean("WavesFromEnvironment", m_wavesFromEnvironment);
-                    m_viewerWarning = physicsconfig.GetBoolean("WaveViewerWarning", m_viewerWarning);
-                    m_viewerUrl = physicsconfig.GetString("WaveViewerUrl", m_viewerUrl);
-                    m_viewerMessage = physicsconfig.GetString("WaveViewerMessage", m_viewerMessage);
-                    string names = physicsconfig.GetString("WaveViewerNames", string.Join(",", m_viewerNames));
-                    m_viewerNames = names.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
                     m_waves = new PhysXWaves(m_waveHeight, m_waveStyle, m_waveDirection);
                     if (!m_waves.Enabled)
                         m_waves = null;
                 }
             }
+            IConfig remoteAdmin = m_config.Configs["RemoteAdmin"];
+            if (remoteAdmin != null)
+                m_wavePassword = remoteAdmin.GetString("access_password", string.Empty) ?? string.Empty;
             m_regionOriginX = pscene.RegionInfo.WorldLocX;
             m_regionOriginY = pscene.RegionInfo.WorldLocY;
             m_waveTime = PhysXWaves.Now();
@@ -369,12 +449,14 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             if (m_simFeatures != null)
                 m_simFeatures.OnSimulatorFeaturesRequest += OnSimulatorFeaturesRequest;
 
-            if (m_waves != null && m_viewerWarning)
+            // Hooked even with a flat sea: physx_set_waves can turn the waves on later.
+            if (m_viewerWarning)
             {
                 m_frameWorkScene.EventManager.OnMakeRootAgent += OnMakeRootAgent;
                 m_frameWorkScene.EventManager.OnRemovePresence += OnRemovePresence;
             }
 
+            PhysXWavesRpc.Add(this);
             m_frameWorkScene.PhysicsEnabled = true;
         }
 
@@ -440,7 +522,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         // An avatar arrived (login, teleport or border crossing). Wait for the viewer to settle, then warn once.
         private void OnMakeRootAgent(ScenePresence sp)
         {
-            if (sp == null || sp.IsNPC || sp.IsChildAgent)
+            if (m_waves == null || sp == null || sp.IsNPC || sp.IsChildAgent)
                 return;
             UUID agentID = sp.UUID;
             lock (m_viewerWarned)
@@ -695,6 +777,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
         public override void Dispose()
         {
+            if (m_frameWorkScene != null)
+                PhysXWavesRpc.Remove(this);
             if (m_simFeatures != null)
             {
                 m_simFeatures.OnSimulatorFeaturesRequest -= OnSimulatorFeaturesRequest;

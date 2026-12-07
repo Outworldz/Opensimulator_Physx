@@ -27,6 +27,7 @@
 
 
 using System;
+using System.Collections;
 using System.Threading;
 using Nini.Config;
 using NUnit.Framework;
@@ -48,9 +49,11 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
 
         private PhysXScene m_physics;
 
-        private PhysXScene MakeScene(bool waves, float style = 0.2f, bool floatByDensity = false, bool scriptWaterWaves = false)
+        private PhysXScene MakeScene(bool waves, float style = 0.2f, bool floatByDensity = false, bool scriptWaterWaves = false,
+            string password = "secret")
         {
             IConfigSource config = new IniConfigSource();
+            config.AddConfig("RemoteAdmin").Set("access_password", password);
             IConfig startup = config.AddConfig("Startup");
             startup.Set("physics", "PhysX");
             startup.Set("meshing", "ubODEMeshmerizer");
@@ -340,6 +343,113 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             Assert.IsFalse(PhysXScene.ViewerDrawsWaves("Singularity 1.8.9", names));
             Assert.IsFalse(PhysXScene.ViewerDrawsWaves("", names));
             Assert.IsFalse(PhysXScene.ViewerDrawsWaves(null, names));
+        }
+
+        [Test]
+        public void SetWavesChangesTheSeaWithoutARestart()
+        {
+            m_physics = MakeScene(true);
+            float before = MaxSwing();
+            m_physics.SetWaves(6f, 0.9f);
+            Assert.AreEqual(6f, m_physics.WaveHeight);
+            Assert.AreEqual(0.9f, m_physics.WaveStyle, 1e-6f);
+            Assert.Greater(MaxSwing(), before, "bigger waves swing the surface further");
+            Assert.AreEqual(6.0, m_physics.WaveFeatures()["Height"].AsReal(), 1e-6, "arriving viewers get the new waves");
+        }
+
+        [Test]
+        public void SetWavesZeroFlattensAndCanTurnWavesOn()
+        {
+            m_physics = MakeScene(true);
+            m_physics.SetWaves(0f, 0.5f);
+            Assert.AreEqual(Water, m_physics.WaterHeightAt(10f, 200f));
+            Assert.IsNull(m_physics.WaveFeatures());
+            m_physics.Dispose();
+
+            m_physics = MakeScene(false);
+            m_physics.SetWaves(2f, 0.2f);
+            Assert.IsNotNull(m_physics.WaveFeatures(), "a flat region can get waves live");
+            Assert.Greater(MaxSwing(), 0.1f);
+        }
+
+        [Test]
+        public void SetWavesClampsItsInputs()
+        {
+            m_physics = MakeScene(true);
+            m_physics.SetWaves(99f, 7f);
+            Assert.AreEqual(10f, m_physics.WaveHeight);
+            Assert.AreEqual(1f, m_physics.WaveStyle);
+            m_physics.SetWaves(-3f, -1f);
+            Assert.AreEqual(0f, m_physics.WaveHeight);
+            Assert.AreEqual(0f, m_physics.WaveStyle);
+        }
+
+        [Test]
+        public void RpcNeedsTheRemoteAdminPassword()
+        {
+            m_physics = MakeScene(true);
+            PhysXScene[] scenes = { m_physics };
+            Hashtable args = new Hashtable { { "password", "wrong" }, { "height", "5" }, { "style", "0.5" } };
+            Assert.AreEqual(0, PhysXWavesRpc.Apply(args, scenes, out string message));
+            Assert.AreEqual("wrong password", message);
+            Assert.AreEqual(2f, m_physics.WaveHeight);
+
+            args["password"] = "secret";
+            Assert.AreEqual(1, PhysXWavesRpc.Apply(args, scenes, out message), message);
+            Assert.AreEqual(5f, m_physics.WaveHeight);
+        }
+
+        [Test]
+        public void RpcRefusesAnEmptyPasswordAndBadNumbers()
+        {
+            m_physics = MakeScene(true, password: "");
+            PhysXScene[] scenes = { m_physics };
+            Hashtable args = new Hashtable { { "password", "" }, { "height", 5.0 }, { "style", 0.5 } };
+            Assert.AreEqual(0, PhysXWavesRpc.Apply(args, scenes, out _), "no RemoteAdmin password = nobody may change waves");
+
+            args["height"] = "big";
+            Assert.AreEqual(0, PhysXWavesRpc.Apply(args, scenes, out string message));
+            Assert.AreEqual("height and style must be numbers", message);
+            Assert.AreEqual(0, PhysXWavesRpc.Apply(null, scenes, out _));
+        }
+
+        [Test]
+        public void RpcRegionUuidPicksOneRegion()
+        {
+            m_physics = MakeScene(true);
+            PhysXScene[] scenes = { m_physics };
+            Hashtable args = new Hashtable { { "password", "secret" }, { "height", 3.0 }, { "style", 0.4 },
+                { "region_uuid", UUID.Random().ToString() } };
+            Assert.AreEqual(0, PhysXWavesRpc.Apply(args, scenes, out string message));
+            Assert.AreEqual("no PhysX region found", message);
+
+            args["region_uuid"] = m_physics.RegionID.ToString();
+            Assert.AreEqual(1, PhysXWavesRpc.Apply(args, scenes, out _));
+            Assert.AreEqual(3f, m_physics.WaveHeight);
+        }
+
+        [Test]
+        public void RpcNumbersUseADotWhateverTheCulture()
+        {
+            Assert.IsTrue(PhysXWavesRpc.TryGetFloat("0.25", out float f));
+            Assert.AreEqual(0.25f, f);
+            Assert.IsTrue(PhysXWavesRpc.TryGetFloat(2, out f));
+            Assert.AreEqual(2f, f);
+            Assert.IsFalse(PhysXWavesRpc.TryGetFloat("NaN", out _));
+            Assert.IsFalse(PhysXWavesRpc.TryGetFloat(null, out _));
+        }
+
+        // Highest minus lowest water along a line across the region, now.
+        private float MaxSwing()
+        {
+            float low = float.MaxValue, high = float.MinValue;
+            for (float x = 0; x < RegionSize; x += 1f)
+            {
+                float h = m_physics.WaterHeightAt(x, 128f);
+                low = Math.Min(low, h);
+                high = Math.Max(high, h);
+            }
+            return high - low;
         }
 
         private void Step()

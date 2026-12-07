@@ -106,6 +106,22 @@ Waves are computed from grid-wide position and the clock, so neighbouring
 regions with the same settings meet at their border. Viewers still draw flat
 water; only the physics moves.
 
+### Changing the waves while the region runs
+
+XML-RPC method `physx_set_waves` on the instance's HTTP port (the RemoteAdmin
+port) changes the sea with no restart. One struct of parameters:
+
+- `password`: the instance's `[RemoteAdmin] access_password` (required; an empty
+  password in the ini turns the method off)
+- `height`: metres, 0..10 (0 = flat sea, also turns waves on from flat)
+- `style`: 0 = swell .. 1 = choppy
+- `region_uuid`: optional; left out, every PhysX region in that OpenSim process changes
+
+It replies `{success, regions, message}`. The change is live only: a restart goes
+back to the ini. Viewers in the region get a generic message `PhysXWaves` with
+`[height, style, direction]` so a patched viewer can redraw at once; arrivals get
+the same numbers from SimulatorFeatures `OpenSimExtras.PhysXWaves`.
+
 ## Speed
 
 This is a benchmark, not a live test.

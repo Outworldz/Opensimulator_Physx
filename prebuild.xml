@@ -23,11 +23,14 @@
 
   <Reference name="OpenSim.Framework"/>
   <Reference name="OpenSim.Framework.Console"/>
+  <Reference name="OpenSim.Framework.Servers"/>
+  <Reference name="OpenSim.Framework.Servers.HttpServer"/>
   <Reference name="OpenSim.Region.Framework"/>
   <Reference name="OpenSim.Region.PhysicsModules.SharedBase"/>
   <Reference name="Mono.Addins" path="../../bin/"/>
   <Reference name="MagicPhysX.dll" path="../../bin/"/>
   <Reference name="log4net" path="../../bin/"/>
+  <Reference name="XMLRPC" path="../../bin/"/>
 
   <Files>
     <Match pattern="*.cs" recurse="true">
