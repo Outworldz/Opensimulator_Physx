@@ -212,6 +212,14 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         private bool m_floatByDensity;
         private float m_waterDensity = 1025f;
 
+        // [PhysX] Wakes: moving floating objects leave wakes and splashes that rock other objects
+        // (PhysXWakeField). WakeScale multiplies their height (0 = off); WakeLife is how long a ring lasts.
+        private PhysXWakeField m_wake;
+        private float m_wakeScale = 1f;
+
+        /// <summary>Seconds between the pings a moving object drops on the water.</summary>
+        internal const float WakeInterval = 0.25f;
+
         // [PhysX] ScriptWaterWaves: llWater returns the wave height instead of the flat
         // level. A test switch for wave diagnostics; SL content expects flat llWater.
         private bool m_scriptWaterWaves;
@@ -241,26 +249,69 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             get
             {
                 PhysXWaves waves = m_waves;
-                return waves == null ? m_waterLevel : m_waterLevel + waves.MaxHeight;
+                float top = waves == null ? m_waterLevel : m_waterLevel + waves.MaxHeight;
+                return m_wake == null ? top : top + m_wake.MaxHeight;
             }
         }
 
-        /// <summary>Water surface height at a region x,y, waves included.</summary>
+        /// <summary>The wakes on this region's water, or null when [PhysX] Wakes is off.</summary>
+        internal PhysXWakeField Wake { get { return m_wake; } }
+
+        internal float WakeScale { get { return m_wakeScale; } }
+
+        /// <summary>Wave clock of the current frame, Unix seconds.</summary>
+        internal double WaveTime { get { return m_waveTime; } }
+
+        /// <summary>Grid-wide metres of a region x,y.</summary>
+        internal double GridX(float x) { return m_regionOriginX + x; }
+
+        internal double GridY(float y) { return m_regionOriginY + y; }
+
+        /// <summary>Water surface height at a region x,y, waves and wakes included.</summary>
         public float WaterHeightAt(float x, float y)
         {
-            PhysXWaves waves = m_waves;
-            if (waves == null)
-                return m_waterLevel;
-            return m_waterLevel + waves.HeightAt(m_regionOriginX + x, m_regionOriginY + y, m_waveTime);
+            return WaterHeightAt(x, y, 0);
         }
 
-        /// <summary>Unit normal of the water surface at a region x,y; straight up without waves.</summary>
-        public Vector3 WaterNormalAt(float x, float y)
+        /// <summary>
+        /// Water surface height at a region x,y, leaving out the wake of the object with LocalID
+        /// exclude, so a boat does not ride its own wake (0 = leave none out).
+        /// </summary>
+        public float WaterHeightAt(float x, float y, uint exclude)
         {
             PhysXWaves waves = m_waves;
-            if (waves == null)
-                return Vector3.UnitZ;
-            return waves.NormalAt(m_regionOriginX + x, m_regionOriginY + y, m_waveTime);
+            float h = m_waterLevel;
+            if (waves != null)
+                h += waves.HeightAt(m_regionOriginX + x, m_regionOriginY + y, m_waveTime);
+            PhysXWakeField wake = m_wake;
+            if (wake != null)
+                h += wake.HeightAt(m_regionOriginX + x, m_regionOriginY + y, m_waveTime, exclude);
+            return h;
+        }
+
+        /// <summary>Unit normal of the water surface at a region x,y; straight up on a flat calm sea.</summary>
+        public Vector3 WaterNormalAt(float x, float y)
+        {
+            return WaterNormalAt(x, y, 0);
+        }
+
+        /// <summary>Unit normal of the water at a region x,y, without the wake of exclude.</summary>
+        public Vector3 WaterNormalAt(float x, float y, uint exclude)
+        {
+            PhysXWaves waves = m_waves;
+            Vector3 n = waves == null ? Vector3.UnitZ : waves.NormalAt(m_regionOriginX + x, m_regionOriginY + y, m_waveTime);
+            PhysXWakeField wake = m_wake;
+            if (wake == null || wake.Count == 0)
+                return n;
+            // The wake's slope, from heights half a metre either side, tips the sea's normal.
+            double gx = m_regionOriginX + x, gy = m_regionOriginY + y;
+            float sx = wake.HeightAt(gx + 0.5, gy, m_waveTime, exclude) - wake.HeightAt(gx - 0.5, gy, m_waveTime, exclude);
+            float sy = wake.HeightAt(gx, gy + 0.5, m_waveTime, exclude) - wake.HeightAt(gx, gy - 0.5, m_waveTime, exclude);
+            if (sx == 0f && sy == 0f)
+                return n;
+            n = new Vector3(n.X - sx * n.Z, n.Y - sy * n.Z, n.Z);
+            n.Normalize();
+            return n;
         }
 
         /// <summary>The region this physics scene belongs to.</summary>
@@ -374,6 +425,9 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 m_floatByDensity = physicsconfig.GetBoolean("FloatByDensity", m_floatByDensity);
                 m_waterDensity = Math.Max(1f, physicsconfig.GetFloat("WaterDensity", m_waterDensity));
                 m_scriptWaterWaves = physicsconfig.GetBoolean("ScriptWaterWaves", m_scriptWaterWaves);
+                m_wakeScale = Math.Clamp(physicsconfig.GetFloat("WakeScale", m_wakeScale), 0f, 5f);
+                if (physicsconfig.GetBoolean("Wakes", true) && m_wakeScale > 0f)
+                    m_wake = new PhysXWakeField(physicsconfig.GetFloat("WakeLife", 20f));
 
                 // Read even with Waves off: physx_set_waves can turn the sea on later.
                 m_waveHeight = physicsconfig.GetFloat("WaveHeight", m_waveHeight);
@@ -417,6 +471,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             m_lastFrame = Util.GetTimeStamp();
             m_log.InfoFormat("[PHYSX] {0}: scene created, step {1} s, {2} worker thread(s)",
                 PhysicsSceneName, m_fixedStep, workerThreads);
+            if (m_wake != null)
+                m_log.InfoFormat("[PHYSX] {0}: wakes on, scale {1}, rings last {2} s", PhysicsSceneName, m_wakeScale, m_wake.Life);
             if (m_waves != null)
             {
                 m_log.InfoFormat("[PHYSX] {0}: sea waves on, crests up to {1} m", PhysicsSceneName, m_waves.MaxHeight);
@@ -677,6 +733,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                     m_stepTime = 5f * m_fixedStep;
 
                 m_waveTime = PhysXWaves.Now();
+                m_wake?.Prune(m_waveTime);
                 while (m_stepTime > m_halfStep)
                 {
                     for (int i = 0; i < m_characters.Count; i++)

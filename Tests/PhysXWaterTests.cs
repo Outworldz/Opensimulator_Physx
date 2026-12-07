@@ -50,7 +50,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
         private PhysXScene m_physics;
 
         private PhysXScene MakeScene(bool waves, float style = 0.2f, bool floatByDensity = false, bool scriptWaterWaves = false,
-            string password = "secret")
+            string password = "secret", float wakeScale = 1f)
         {
             IConfigSource config = new IniConfigSource();
             config.AddConfig("RemoteAdmin").Set("access_password", password);
@@ -63,6 +63,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             physx.Set("WaveStyle", style);
             physx.Set("FloatByDensity", floatByDensity);
             physx.Set("ScriptWaterWaves", scriptWaterWaves);
+            physx.Set("WakeScale", wakeScale);
 
             RegionInfo info = new RegionInfo();
             info.RegionName = "PhysXWaterRegion";
@@ -440,6 +441,86 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
         }
 
         // Highest minus lowest water along a line across the region, now.
+        [Test]
+        public void ABoatsWakeRocksAParkedRaft()
+        {
+            float calm = RaftSwingAsABoatPasses(0f);
+            float wake = RaftSwingAsABoatPasses(1f);
+            TestContext.WriteLine("raft rises and falls {0:F3} m with no wake, {1:F3} m in the wake", calm, wake);
+            Assert.Greater(wake, 0.04f, "the wake reaches the raft and rocks it");
+            Assert.Greater(wake, 4f * calm, "far more than without wakes");
+        }
+
+        [Test]
+        public void APrimDroppedInRocksAFloatingRaft()
+        {
+            float calm = RaftSwingAfterADrop(0f);
+            float splash = RaftSwingAfterADrop(1f);
+            TestContext.WriteLine("raft rises and falls {0:F3} m with no wake, {1:F3} m after the splash", calm, splash);
+            Assert.Greater(splash, 0.04f, "the ripples reach the raft and rock it");
+            Assert.Greater(splash, 4f * calm, "far more than without wakes");
+        }
+
+        /// <summary>
+        /// Flat sea, FloatByDensity: a 0.5 m wood cube (density 500) dropped from 4 m up lands
+        /// 3 m from a floating raft. How far the raft goes up and down in the next 5 s.
+        /// </summary>
+        private float RaftSwingAfterADrop(float wakeScale)
+        {
+            m_physics = MakeScene(false, floatByDensity: true, wakeScale: wakeScale);
+            PhysicsActor raft = m_physics.AddPrimShape("raft/3", PrimitiveBaseShape.CreateBox(), new Vector3(128f, 128f, Water),
+                new Vector3(2f, 2f, 0.3f), Quaternion.Identity, true, false, 0, 7203);
+            raft.Density = 400f;
+            RunFor(3000);     // the raft settles
+            PhysicsActor cube = m_physics.AddPrimShape("cube/4", PrimitiveBaseShape.CreateBox(), new Vector3(131f, 128f, Water + 4f),
+                new Vector3(0.5f, 0.5f, 0.5f), Quaternion.Identity, true, false, 0, 7204);
+            cube.Density = 500f;
+
+            float low = float.MaxValue, high = float.MinValue;
+            for (int elapsed = 0; elapsed < 6000; elapsed += 20)
+            {
+                Step();
+                float z = raft.Position.Z;
+                low = Math.Min(low, z);
+                high = Math.Max(high, z);
+            }
+            TestContext.WriteLine("WakeScale {0}: raft Z {1:F3}..{2:F3}", wakeScale, low, high);
+            m_physics.Dispose();
+            m_physics = null;
+            return high - low;
+        }
+
+        /// <summary>
+        /// Flat sea, FloatByDensity: a 10 m boat runs east at 6 m/s along y = 118, past a raft parked
+        /// 10 m to the side. How far the raft goes up and down while the boat's wake passes it.
+        /// </summary>
+        private float RaftSwingAsABoatPasses(float wakeScale)
+        {
+            m_physics = MakeScene(false, floatByDensity: true, wakeScale: wakeScale);
+            PhysicsActor boat = m_physics.AddPrimShape("boat/1", PrimitiveBaseShape.CreateBox(), new Vector3(60f, 118f, Water),
+                new Vector3(10f, 3f, 1f), Quaternion.Identity, true, false, 0, 7201);
+            boat.Density = 400f;
+            PhysicsActor raft = m_physics.AddPrimShape("raft/2", PrimitiveBaseShape.CreateBox(), new Vector3(128f, 128f, Water),
+                new Vector3(3f, 3f, 0.3f), Quaternion.Identity, true, false, 0, 7202);
+            raft.Density = 400f;
+            RunFor(3000);     // both settle on the water
+
+            float low = float.MaxValue, high = float.MinValue;
+            for (int elapsed = 0; elapsed < 20000; elapsed += 20)
+            {
+                Vector3 v = boat.Velocity;
+                boat.Velocity = new Vector3(6f, 0f, v.Z);
+                Step();
+                float z = raft.Position.Z;
+                low = Math.Min(low, z);
+                high = Math.Max(high, z);
+            }
+            TestContext.WriteLine("WakeScale {0}: boat at x {1:F0}, raft Z {2:F3}..{3:F3}", wakeScale, boat.Position.X, low, high);
+            m_physics.Dispose();
+            m_physics = null;
+            return high - low;
+        }
+
         private float MaxSwing()
         {
             float low = float.MaxValue, high = float.MinValue;

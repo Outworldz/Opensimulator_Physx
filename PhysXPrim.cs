@@ -76,6 +76,11 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         private Vector3 m_acceleration;
         private bool m_zeroFlag = true;
 
+        // Wakes (PhysXWakeField): seconds until the next ping, and whether the body touched the water last time.
+        private float m_wakeTimer;
+        private bool m_wakeInWater;
+        private float m_wakeFallSpeed;     // how fast it was falling when last seen above the water
+
         // Collision event reporting, the same cadence as PhysXCharacter.
         private int m_eventSubscription;
         private int m_eventElapsed;
@@ -391,6 +396,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             if (!m_isDynamic || m_actor == IntPtr.Zero)
                 return;
 
+            DropWake(dt);
+
             float mass = TotalMass;
             Vector3 force = m_constantForce;
             if (m_vehicle != null && m_vehicle.Type != Vehicle.TYPE_NONE)
@@ -445,6 +452,82 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             m_api.AddBodyAngularAcceleration(m_actor, angular * (-WaterAngularDrag * fraction));
         }
 
+        /// <summary>
+        /// Wakes and splashes. Each step, a body near the water checks whether it touches it. When it
+        /// falls in at over 2 m/s it drops a splash ping at once: a light body bobs back up within a
+        /// fraction of a second, so a slower check would miss it. While it touches the water and moves
+        /// across it faster than 1 m/s, it drops a wake ping every WakeInterval seconds.
+        /// Called under the scene lock.
+        /// </summary>
+        private void DropWake(float dt)
+        {
+            PhysXWakeField wake = m_scene.Wake;
+            if (wake == null)
+                return;
+            m_wakeTimer -= dt;
+
+            m_api.GetActorPose(m_actor, out Vector3 pos, out Quaternion rot);
+            float low = float.MaxValue, high = float.MinValue, length = 0f;
+            AddPartExtent(pos, rot, Vector3.Zero, Quaternion.Identity, m_size, ref low, ref high, ref length);
+            foreach (PhysXPrim child in m_children)
+                AddPartExtent(pos, rot, child.m_localPos, child.m_localRot, child.m_size, ref low, ref high, ref length);
+
+            // Clear of the highest the water can be: nothing to do, unless it is about to fall in.
+            if (low > m_scene.WaterTop + 0.5f)
+            {
+                m_wakeInWater = false;
+                if (low < m_scene.WaterTop + 5f)
+                    m_wakeFallSpeed = -m_api.GetBodyLinearVelocity(m_actor).Z;
+                return;
+            }
+
+            float water = m_scene.WaterHeightAt(pos.X, pos.Y, LocalID);
+            // A hull skimming within half a metre of the water still pushes it aside.
+            bool inWater = low < water + 0.5f && high > water;
+            bool wasInWater = m_wakeInWater;
+            m_wakeInWater = inWater;
+            Vector3 linear = m_api.GetBodyLinearVelocity(m_actor);
+            if (!inWater)
+            {
+                m_wakeFallSpeed = -linear.Z;
+                return;
+            }
+
+            double gx = m_scene.GridX(pos.X), gy = m_scene.GridY(pos.Y);
+            float size = Math.Clamp(length, 0.2f, 40f);
+            float fall = Math.Max(m_wakeFallSpeed, -linear.Z);
+            m_wakeFallSpeed = 0f;
+            if (!wasInWater && fall > 2f)
+            {
+                wake.AddSplash(gx, gy, m_scene.WaveTime, fall, size, LocalID, m_scene.WakeScale);
+                m_wakeTimer = PhysXScene.WakeInterval;
+                return;
+            }
+            if (m_wakeTimer > 0f)
+                return;
+            m_wakeTimer = PhysXScene.WakeInterval;
+            float speed = (float)Math.Sqrt(linear.X * linear.X + linear.Y * linear.Y);
+            if (speed > 1f)
+                wake.AddWake(gx, gy, m_scene.WaveTime, speed, size, PhysXScene.WakeInterval, LocalID, m_scene.WakeScale);
+        }
+
+        /// <summary>Grow low/high (world Z) and length (longest size across the water, metres) by one part of the body.</summary>
+        private static void AddPartExtent(Vector3 pos, Quaternion rot, Vector3 localPos, Quaternion localRot, Vector3 size,
+            ref float low, ref float high, ref float length)
+        {
+            Quaternion partRot = rot * localRot;
+            Vector3 ax = Vector3.UnitX * partRot, ay = Vector3.UnitY * partRot, az = Vector3.UnitZ * partRot;
+            float halfZ = 0.5f * (Math.Abs(ax.Z) * size.X + Math.Abs(ay.Z) * size.Y + Math.Abs(az.Z) * size.Z);
+            Vector3 centre = localPos * rot;
+            low = Math.Min(low, pos.Z + centre.Z - halfZ);
+            high = Math.Max(high, pos.Z + centre.Z + halfZ);
+            // Twice the farthest the part reaches across the water from the body's centre: a hull's length.
+            float halfX = 0.5f * (Math.Abs(ax.X) * size.X + Math.Abs(ay.X) * size.Y + Math.Abs(az.X) * size.Z);
+            float halfY = 0.5f * (Math.Abs(ax.Y) * size.X + Math.Abs(ay.Y) * size.Y + Math.Abs(az.Y) * size.Z);
+            float reach = (float)Math.Sqrt(centre.X * centre.X + centre.Y * centre.Y) + Math.Max(halfX, halfY);
+            length = Math.Max(length, 2f * reach);
+        }
+
         private void AddPartBuoyancy(Vector3 pos, Quaternion rot, Vector3 localPos, Quaternion localRot, Vector3 size,
             float gravity, ref float under, ref float total)
         {
@@ -462,7 +545,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 {
                     Vector3 local = localPos + new Vector3(i * size.X / 3f, j * size.Y / 3f, 0f) * localRot;
                     Vector3 world = pos + local * rot;
-                    float depth = m_scene.WaterHeightAt(world.X, world.Y) - (world.Z - halfZ);
+                    float depth = m_scene.WaterHeightAt(world.X, world.Y, LocalID) - (world.Z - halfZ);
                     if (depth <= 0f)
                         continue;
                     float fraction = halfZ > 0.001f ? Math.Min(1f, depth / (2f * halfZ)) : 1f;
@@ -548,10 +631,10 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 switch (m_hoverType)
                 {
                     case PIDHoverType.GroundAndWater:
-                        target = Math.Max(ground, m_scene.WaterHeightAt(pos.X, pos.Y)) + m_hoverHeight;
+                        target = Math.Max(ground, m_scene.WaterHeightAt(pos.X, pos.Y, LocalID)) + m_hoverHeight;
                         break;
                     case PIDHoverType.Water:
-                        target = m_scene.WaterHeightAt(pos.X, pos.Y) + m_hoverHeight;
+                        target = m_scene.WaterHeightAt(pos.X, pos.Y, LocalID) + m_hoverHeight;
                         break;
                     case PIDHoverType.Absolute:
                         target = m_hoverHeight;
