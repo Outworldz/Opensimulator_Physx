@@ -26,8 +26,12 @@ internal static class BinResolver
     [ModuleInitializer]
     internal static void Init()
     {
+        // PHYSX_DLL tests a PhysX module built somewhere else (obj\, say) while bin keeps the one in use.
+        string physx = Environment.GetEnvironmentVariable("PHYSX_DLL");
         AssemblyLoadContext.Default.Resolving += (ctx, name) =>
         {
+            if (name.Name == "OpenSim.Region.PhysicsModule.PhysX" && !string.IsNullOrEmpty(physx) && File.Exists(physx))
+                return ctx.LoadFromAssemblyPath(Path.GetFullPath(physx));
             string path = Path.Combine(Bin, name.Name + ".dll");
             return File.Exists(path) ? ctx.LoadFromAssemblyPath(path) : null;
         };
