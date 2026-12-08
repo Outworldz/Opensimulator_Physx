@@ -44,8 +44,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         /// <summary>Most pings a region keeps; a new one then replaces the oldest.</summary>
         public const int Capacity = 256;
 
-        /// <summary>Highest wake reported to the buoyancy early-out, metres.</summary>
-        public const float MaxReportedHeight = 1.5f;
+        /// <summary>Highest wake reported to the buoyancy early-out, metres. A 30 m ship at WakeScale 5 makes about 5 m.</summary>
+        public const float MaxReportedHeight = 6.0f;
 
         private const double Gravity = 9.81;
         // Shortest wake wave, metres. A real slow boat makes shorter ones, but the viewer draws the sea
@@ -56,6 +56,12 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         private const double MaxLength = 12.0;
         public const double SplashLength = 6.0;    // ripples from an object dropped in; long enough to draw
         private const float MaxAmp = 2.0f;       // the most one wake or splash can be, before WakeScale
+        // Long hulls may go past MaxAmp, so a big ship out-wakes a small boat: the cap grows from MaxAmp
+        // at ShortHull metres to MaxAmpLong at LongHull metres and stays there. Up to 8 m nothing changes,
+        // because 0.25 * length never reaches MaxAmp below 8 m.
+        private const double ShortHull = 8.0;
+        private const double LongHull = 30.0;
+        private const double MaxAmpLong = 4.0;
         private const double RingWidth = 0.35;     // ring thickness, in wavelengths; wider blurs the V
 
         /// <summary>One ping as a viewer needs it to draw the same ring.</summary>
@@ -92,7 +98,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         /// <summary>Live pings.</summary>
         public int Count { get { lock (m_lock) return m_count; } }
 
-        /// <summary>Most the wakes can lift the water anywhere, for the buoyancy early-out; at most 1.5 m.</summary>
+        /// <summary>Most the wakes can lift the water anywhere, for the buoyancy early-out; at most MaxReportedHeight.</summary>
         public float MaxHeight { get { lock (m_lock) return (float)Math.Min(m_ampSum, MaxReportedHeight); } }
 
         /// <summary>
@@ -108,10 +114,17 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             double length = Math.Clamp(2.0 * Math.PI * speed * speed / Gravity, MinLength, MaxLength);
             // The rings add up to about a fifth of this: a 4 m boat at 4 m/s leaves a wake about 0.12 m
             // high, a 10 m boat at 6 m/s or more about 0.4 m. Size is the hull's length.
-            double height = Math.Min(MaxAmp, 0.25 * size * Math.Min(speed, 6f) / 6f) * scale;
+            double height = Math.Min(MaxAmpFor(size), 0.25 * size * Math.Min(speed, 6f) / 6f) * scale;
             double spacing = Math.Max(0.05, speed * interval);
             double amp = height * Math.Min(1.0, spacing / length);
             Add(x, y, time, 2.0 * Math.PI / length, speed / 3.0, RingWidth * length, amp, owner);
+        }
+
+        /// <summary>The cap on a wake's height for a hull this long, before WakeScale.</summary>
+        private static double MaxAmpFor(double length)
+        {
+            double t = Math.Clamp((length - ShortHull) / (LongHull - ShortHull), 0.0, 1.0);
+            return MaxAmp + t * (MaxAmpLong - MaxAmp);
         }
 
         /// <summary>An object dropped into the water at fallSpeed m/s: one ring of ripples.</summary>

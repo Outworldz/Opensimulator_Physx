@@ -181,5 +181,42 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             Assert.That(best, Is.InRange(0.15, 0.8), "a 10 m boat leaves a wake you can see");
             Assert.Less(Math.Abs(wake.HeightAt(boatX + 20, 0, now, 0)), 0.01f, "nothing ahead of the boat");
         }
+
+        /// <summary>Highest point across the wake 40 m behind a boat of this length after 20 s at 6 m/s.</summary>
+        private static double WakeBehind(float length)
+        {
+            PhysXWakeField wake = new PhysXWakeField(30f);
+            const float speed = 6f;
+            const double seconds = 20;
+            for (int i = 0; i < (int)(seconds / 0.25); i++)
+                wake.AddWake(speed * i * 0.25, 0, T0 + i * 0.25, speed, length, 0.25f, 1, 1f);
+            double best = 0;
+            for (double y = 0; y < 40; y += 0.25)
+                best = Math.Max(best, Math.Abs(wake.HeightAt(speed * seconds - 40, y, T0 + seconds, 0)));
+            return best;
+        }
+
+        [Test]
+        public void ALongShipMakesABiggerWakeThanABoat()
+        {
+            double boat = WakeBehind(10f), ship = WakeBehind(30f), longer = WakeBehind(40f);
+            TestContext.WriteLine("6 m/s: 10 m boat {0:F2} m, 30 m ship {1:F2} m, 40 m ship {2:F2} m", boat, ship, longer);
+            Assert.Greater(ship, boat * 1.6, "a 30 m hull is no longer held to a 10 m hull's wake");
+            Assert.AreEqual(ship, longer, 0.001, "past 30 m the wake stops growing");
+            Assert.LessOrEqual(ship, PhysXWakeField.MaxReportedHeight, "the buoyancy early-out still sees the whole wake");
+        }
+
+        [Test]
+        public void ShortHullsKeepTheirWake()
+        {
+            // 8 m and under: the old 2 m cap is never reached below 8 m, so these do not change.
+            PhysXWakeField wake = new PhysXWakeField(30f);
+            wake.AddWake(0, 0, T0, 6f, 8f, 0.25f, 1, 1f);
+            var got = new System.Collections.Generic.List<PhysXWakeField.WakeRecord>();
+            long cursor = 0;
+            wake.CopySince(ref cursor, got, 10);
+            // height 0.25 * 8 * 6/6 = 2 m, wave 12 m long, ping spacing 1.5 m: amp 2 * 1.5 / 12 = 0.25
+            Assert.AreEqual(0.25, got[0].Amp, 1e-6);
+        }
     }
 }
