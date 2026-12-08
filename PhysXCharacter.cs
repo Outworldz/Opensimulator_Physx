@@ -361,8 +361,11 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
                 // A dynamic prim whose centre is above the feet is beside the
                 // avatar, not underfoot, even when small enough to look "below":
-                // walking into it pushes it along at up to walking speed.
-                if (prim.IsDynamic && prim.Position.Z > feetZ && !m_flying)
+                // walking into it pushes it along at up to walking speed. Not a
+                // jointed plank under the avatar: tilted by the avatar's weight its
+                // centre can rise above the feet, and pushing it would drop the weight.
+                bool plankUnderfoot = below && m_scene.Joints != null && m_scene.Joints.IsJointed(prim);
+                if (prim.IsDynamic && prim.Position.Z > feetZ && !m_flying && !plankUnderfoot)
                 {
                     Vector3 away = -Vector3.Normalize(new Vector3(toAvatar.X, toAvatar.Y, 0f) + new Vector3(0f, 0f, 0.0001f));
                     float speed = Vector3.Dot(new Vector3(m_targetVelocity.X, m_targetVelocity.Y, 0f), away);

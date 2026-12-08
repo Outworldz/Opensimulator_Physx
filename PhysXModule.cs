@@ -51,6 +51,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         private const string NativeName = "libmagicphysx";
 
         private PhysXScene m_scene = null;
+        private PhysXJointScript m_jointScript = null;
 
         private IConfigSource m_config;
         private bool m_Enabled = false;
@@ -123,6 +124,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
             // scene.Dispose() is called later directly by Scene.cs
             // since it is seen as a module interface
+            m_jointScript?.Stop();
+            m_jointScript = null;
             m_scene = null;
         }
 
@@ -132,6 +135,14 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 return;
 
             m_scene?.RegionLoaded();
+
+            // The physx* joint functions for scripts ([PhysX] ScriptJoints = true by default).
+            IConfig physx = m_config.Configs["PhysX"];
+            if (m_scene?.Joints != null && (physx == null || physx.GetBoolean("ScriptJoints", true)))
+            {
+                m_jointScript = new PhysXJointScript(scene, m_scene);
+                m_jointScript.Start();
+            }
         }
 
         #endregion

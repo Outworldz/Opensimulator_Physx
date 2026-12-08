@@ -37,12 +37,13 @@ namespace OpenSim.Region.PhysicsModule.PhysX
     public struct PhysXJointParams
     {
         public float Swing;         // bend each way about the two axes across the joint
-        public float Twist;         // roll each way about the axis along the chain
+        public float Twist;         // roll each way about the axis along the chain (0 = locked)
         public float Slack;         // how far the two ends may drift apart
         public float BreakForce;    // 0 = never breaks
         public float BreakTorque;   // 0 = never breaks
         public float Stiffness;     // 0 = hard limits
         public float Damping;       // limit damping, and the bodies' angular damping
+        public float Sway;          // roll at a world anchor: how far a whole bridge swings sideways
 
         public static PhysXJointParams Default
         {
@@ -50,8 +51,14 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             {
                 return new PhysXJointParams
                 {
+                    // No roll: the joints sit on the centre line, so an avatar on top is a weight
+                    // balanced above them. With 10 degrees a joint, a ten-plank bridge rolled over
+                    // and tipped the avatar off. Planks still bend up, down and sideways.
                     Swing = 30f * MathF.PI / 180f,
-                    Twist = 10f * MathF.PI / 180f,
+                    Twist = 0f,
+                    // ...but a whole bridge swings sideways about the line between its anchors,
+                    // a pendulum, since it hangs below them; without it a blown bridge stayed bent.
+                    Sway = 30f * MathF.PI / 180f,
                     Damping = 0.5f,
                 };
             }
@@ -169,7 +176,29 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             Vector3 d = a.WorldPosition - point;
             if (d.LengthSquared() < 1e-8f)
                 d = Vector3.UnitX * a.WorldRotation;
-            return Add(a, null, point, AlongX(d), p);
+            return Add(a, null, point, AlongX(d), AtAnchor(p));
+        }
+
+        /// <summary>
+        /// Fix the end of a chain to the world at its outer edge: where its box is
+        /// left along the line from its neighbour through it.
+        /// </summary>
+        public PhysXJoint AnchorOuterEdge(PhysXPrim end, PhysXPrim neighbour, PhysXJointParams p)
+        {
+            if (end == null || neighbour == null || end == neighbour)
+                return null;
+            Vector3 d = end.WorldPosition - neighbour.WorldPosition;
+            if (d.LengthSquared() < 1e-8f)
+                return null;
+            Vector3 edge = end.WorldPosition + d * BoxExit(end, d);
+            return Add(end, null, edge, AlongX(-d), AtAnchor(p));
+        }
+
+        // A world anchor rolls by Sway (or Twist, if more).
+        private static PhysXJointParams AtAnchor(PhysXJointParams p)
+        {
+            p.Twist = Math.Max(p.Twist, p.Sway);
+            return p;
         }
 
         /// <summary>A joint at a world pose, stored in each prim's own frame.</summary>

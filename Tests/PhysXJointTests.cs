@@ -31,6 +31,7 @@ using System.Threading;
 using Nini.Config;
 using NUnit.Framework;
 using OpenMetaverse;
+using OpenMetaverse.StructuredData;
 using OpenSim.Framework;
 using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Region.Framework.Scenes;
@@ -122,12 +123,16 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
         }
 
         /// <summary>A rope bridge: planks joined end to end with a little slack each, both ends anchored.</summary>
-        private List<PhysXPrim> Bridge(PhysXJointParams p)
+        private List<PhysXPrim> Bridge(PhysXJointParams p, float density = 0f)
         {
             var planks = new List<PhysXPrim>();
             for (int i = 0; i < Planks; i++)
+            {
                 planks.Add(Box("plank/" + i, new Vector3(BridgeX + i * Spacing, BridgeY, BridgeZ), PlankSize,
                     Quaternion.Identity, true, (uint)(7000 + i)));
+                if (density > 0f)
+                    planks[i].Density = density;
+            }
             PhysXJointSet joints = m_physics.Joints;
             for (int i = 0; i + 1 < Planks; i++)
                 Assert.IsNotNull(joints.Join(planks[i], planks[i + 1], p));
@@ -151,6 +156,38 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
                 RunFor(m_physics, 500);
                 PhysXPrim m = planks[Planks / 2];
                 TestContext.Progress.WriteLine("t={0:F1} mid {1} rot {2} first {3} last {4}", (t + 1) * 0.5f, m.Position, m.Orientation, planks[0].Position, planks[Planks - 1].Position);
+            }
+        }
+
+        [Test, Explicit]
+        public void TraceAvatarOnBridge()
+        {
+            List<PhysXPrim> planks = Bridge(Params(30f, 0f, 0.05f), 200f);
+            RunFor(m_physics, 4000);
+            PhysXPrim middle = planks[Planks / 2];
+            Vector3 size = new Vector3(0.45f, 0.6f, 1.8f);
+            PhysicsActor avatar = m_physics.AddAvatar("Walker", new Vector3(middle.Position.X, BridgeY, middle.Position.Z + 1.5f), Vector3.Zero, size, false);
+            for (int t = 0; t < 24; t++)
+            {
+                RunFor(m_physics, 250);
+                TestContext.Progress.WriteLine("t={0:F2} av {1} feet {2:F3} p4 {3:F3} p5 {4:F3} p6 {5:F3} p5rot {6}", (t + 1) * 0.25f, avatar.Position,
+                    avatar.Position.Z - 0.9f, planks[4].Position.Z, middle.Position.Z, planks[6].Position.Z, middle.Orientation);
+            }
+        }
+
+        [Test, Explicit]
+        public void TraceWind()
+        {
+            m_physics.Dispose();
+            m_physics = MakeScene(c => c.Set("JointWindScale", 10f));
+            List<PhysXPrim> planks = Bridge(Params(30f, 0f, 0.05f));
+            RunFor(m_physics, 4000);
+            PhysXPrim middle = planks[Planks / 2];
+            for (int t = 0; t < 28; t++)
+            {
+                m_physics.Joints.WindAt = t < 8 ? (p => new Vector3(0f, 20f, 0f)) : null;
+                RunFor(m_physics, 500);
+                TestContext.Progress.WriteLine("t={0:F1} wind {1} mid {2} p0 {3} rot0 {4} stopped {5}", t * 0.5f, t < 8, middle.Position, planks[0].Position, planks[0].Orientation, middle.Stopped);
             }
         }
 
@@ -189,7 +226,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
         [Test]
         public void RopeBridgeSagsInTheMiddleAndSettles()
         {
-            List<PhysXPrim> planks = Bridge(Params(30f, 10f, 0.05f));
+            List<PhysXPrim> planks = Bridge(Params(30f, 0f, 0.05f));
             Assert.AreEqual(Planks + 1, m_physics.Joints.Count);
 
             RunFor(m_physics, 6000);
@@ -208,7 +245,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
         [Test]
         public void SelectingAPlankKeepsItsJoints()
         {
-            List<PhysXPrim> planks = Bridge(Params(30f, 10f, 0.05f));
+            List<PhysXPrim> planks = Bridge(Params(30f, 0f, 0.05f));
             RunFor(m_physics, 4000);
             PhysXPrim middle = planks[Planks / 2];
 
@@ -241,7 +278,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
         [Test]
         public void RemovingAPrimRemovesItsJoints()
         {
-            List<PhysXPrim> planks = Bridge(Params(30f, 10f, 0.05f));
+            List<PhysXPrim> planks = Bridge(Params(30f, 0f, 0.05f));
             m_physics.RemovePrim(planks[3]);
             Assert.AreEqual(Planks + 1 - 2, m_physics.Joints.Count, "both joints on the removed plank go");
             RunFor(m_physics, 500);     // and nothing crashes stepping a broken bridge
@@ -252,33 +289,55 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
         {
             m_physics.Dispose();
             m_physics = MakeScene(c => c.Set("JointWindScale", 10f));
-            List<PhysXPrim> planks = Bridge(Params(30f, 10f, 0.05f));
+            List<PhysXPrim> planks = Bridge(Params(30f, 0f, 0.05f));
             RunFor(m_physics, 4000);
             PhysXPrim middle = planks[Planks / 2];
-            float still = middle.Position.Y;
+            float still = Mean(() => middle.Position.Y, 1000);
 
+            // The bridge swings like a pendulum about the line between its anchors, so compare means, not moments.
             m_physics.Joints.WindAt = p => new Vector3(0f, 20f, 0f);
-            RunFor(m_physics, 4000);
-            Assert.Greater(middle.Position.Y, still + 0.08f, "the middle blows downwind");
+            RunFor(m_physics, 2000);
+            float blown = Mean(() => middle.Position.Y, 2000);
+            Assert.Greater(blown, still + 0.08f, "the middle blows downwind");
 
             m_physics.Joints.WindAt = null;
-            RunFor(m_physics, 6000);
-            Assert.AreEqual(still, middle.Position.Y, 0.1f, "and swings back when the wind stops");
+            RunFor(m_physics, 2000);
+            Assert.AreEqual(still, Mean(() => middle.Position.Y, 3000), 0.08f, "and swings about the middle again when the wind stops");
+        }
+
+        /// <summary>A plank's mean height over a while: a hanging bridge bobs a couple of centimetres.</summary>
+        private float MeanZ(PhysXPrim prim, int milliseconds)
+        {
+            return Mean(() => prim.Position.Z, milliseconds);
+        }
+
+        private float Mean(Func<float> sample, int milliseconds)
+        {
+            float sum = 0f;
+            int n = 0;
+            for (int t = 0; t < milliseconds; t += 100)
+            {
+                RunFor(m_physics, 100);
+                sum += sample();
+                n++;
+            }
+            return sum / n;
         }
 
         /// <summary>How far the middle plank drops when an avatar stands on it.</summary>
         private float AvatarDip()
         {
-            List<PhysXPrim> planks = Bridge(Params(30f, 10f, 0.05f));
-            RunFor(m_physics, 5000);
+            // Light planks (density 200, 15 kg each, like bamboo): an 80 kg avatar is then a big load.
+            List<PhysXPrim> planks = Bridge(Params(30f, 0f, 0.05f), 200f);
+            RunFor(m_physics, 4000);
             PhysXPrim middle = planks[Planks / 2];
-            float empty = middle.Position.Z;
+            float empty = MeanZ(middle, 2000);
 
             Vector3 size = new Vector3(0.45f, 0.6f, 1.8f);
             PhysicsActor avatar = m_physics.AddAvatar("Walker", new Vector3(middle.Position.X, BridgeY, empty + 1.5f), Vector3.Zero, size, false);
-            RunFor(m_physics, 4000);
+            RunFor(m_physics, 2000);
             Assert.Greater(avatar.Position.Z, empty, "the avatar stands on the bridge");
-            float dip = empty - middle.Position.Z;
+            float dip = empty - MeanZ(middle, 2000);
             m_physics.RemoveAvatar(avatar);
             return dip;
         }
@@ -290,8 +349,68 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             m_physics.Dispose();
             m_physics = MakeScene(c => c.Set("AvatarWeight", false));
             float without = AvatarDip();
-            // 80 kg on ten 75 kg planks: a small dip, but clearly more than none.
-            Assert.Greater(withWeight, without + 0.01f, "weight on: the planks dip (" + withWeight + " m vs " + without + " m)");
+            // A bridge at full rope length can only change shape under a load: even an endless load
+            // deepens the sag by about 15 %. Here about 2.5 cm against under 1 cm with weight off.
+            Assert.Greater(withWeight, without * 2f + 0.005f, "weight on: the planks dip (" + withWeight + " m vs " + without + " m)");
+        }
+
+        [Test]
+        public void ScriptParameterListsAreRead()
+        {
+            Assert.IsTrue(PhysXJointScript.ReadParams(new object[] { PhysXJointScript.PHYSX_SWING, 45f, PhysXJointScript.PHYSX_SLACK, 0.05f,
+                PhysXJointScript.PHYSX_BREAK_FORCE, 2000 }, out PhysXJointParams p));
+            Assert.AreEqual(45f * MathF.PI / 180f, p.Swing, 1e-5f);
+            Assert.AreEqual(0.05f, p.Slack, 1e-6f);
+            Assert.AreEqual(2000f, p.BreakForce, "an LSL integer is read as a number");
+            Assert.AreEqual(PhysXJointParams.Default.Twist, p.Twist, "what is not given keeps its default");
+
+            Assert.IsTrue(PhysXJointScript.ReadParams(null, out _), "no list: all defaults");
+            Assert.IsFalse(PhysXJointScript.ReadParams(new object[] { PhysXJointScript.PHYSX_SWING }, out _), "a code with no value");
+            Assert.IsFalse(PhysXJointScript.ReadParams(new object[] { 99, 1f }, out _), "an unknown code");
+            Assert.IsFalse(PhysXJointScript.ReadParams(new object[] { PhysXJointScript.PHYSX_SLACK, -1f }, out _), "a negative value");
+        }
+
+        [Test]
+        public void SavedJointsHoldTheBridgeAfterARestart()
+        {
+            // Build and settle a bridge, save its joints the way the script module does, then start
+            // a new scene with the planks where they were left (as a region restart loads them).
+            List<PhysXPrim> planks = Bridge(Params(30f, 0f, 0.05f));
+            RunFor(m_physics, 5000);
+            var ids = new List<UUID>();
+            var poses = new List<(Vector3 pos, Quaternion rot)>();
+            foreach (PhysXPrim plank in planks)
+            {
+                ids.Add(UUID.Random());
+                poses.Add((plank.Position, plank.Orientation));
+            }
+            var saved = new List<(int a, int b, OSDMap entry)>();
+            foreach (PhysXPrim plank in planks)
+                foreach (PhysXJoint joint in m_physics.Joints.On(plank))
+                {
+                    if (joint.A != plank)
+                        continue;
+                    int a = planks.IndexOf(joint.A);
+                    int b = joint.B == null ? -1 : planks.IndexOf(joint.B);
+                    saved.Add((a, b, PhysXJointScript.ToEntry(ids[a], b < 0 ? UUID.Zero : ids[b], joint)));
+                }
+            Assert.AreEqual(Planks + 1, saved.Count);
+            float sagged = planks[Planks / 2].Position.Z;
+
+            m_physics.Dispose();
+            m_physics = MakeScene(null);
+            var loaded = new List<PhysXPrim>();
+            for (int i = 0; i < Planks; i++)
+                loaded.Add(Box("plank/" + i, poses[i].pos, PlankSize, poses[i].rot, true, (uint)(7400 + i)));
+            foreach ((int a, int b, OSDMap entry) in saved)
+            {
+                OSDMap copy = (OSDMap)OSDParser.DeserializeLLSDXml(OSDParser.SerializeLLSDXmlString(entry));   // as the database keeps it
+                Assert.AreEqual(ids[a], copy["self"].AsUUID());
+                m_physics.Joints.Restore(PhysXJointScript.FromEntry(copy, loaded[a], b < 0 ? null : loaded[b]));
+            }
+
+            RunFor(m_physics, 3000);
+            Assert.AreEqual(sagged, loaded[Planks / 2].Position.Z, 0.15f, "the restored bridge hangs where it was, no jump, no fall");
         }
     }
 }
