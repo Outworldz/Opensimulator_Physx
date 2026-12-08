@@ -71,6 +71,19 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         private readonly Dictionary<IntPtr, PhysXPrim> m_actorPrims = new Dictionary<IntPtr, PhysXPrim>();
         private float m_gravity = -9.8f;
 
+        // Joints (rope bridges, chains), made by scripts through PhysXJointScript.
+        private PhysXJointSet m_joints;
+        // [PhysX] JointWindScale: how hard the region wind pushes jointed bodies (0 = off). 1 is real air;
+        // a plank bridge then barely moves in a breeze, so the default is ten times that.
+        private float m_jointWindScale = 10f;
+        // [PhysX] AvatarWeight: an avatar standing on a jointed body pushes it down with its weight.
+        private bool m_avatarWeight = true;
+
+        /// <summary>The region's joints; null when the scene failed to start.</summary>
+        public PhysXJointSet Joints { get { return m_joints; } }
+
+        internal bool AvatarWeight { get { return m_avatarWeight; } }
+
         /// <summary>Native actor to prim, for query and contact results. Called under the scene lock.</summary>
         internal void RegisterActor(IntPtr actor, PhysXPrim prim)
         {
@@ -516,6 +529,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 m_waterDensity = Math.Max(1f, physicsconfig.GetFloat("WaterDensity", m_waterDensity));
                 m_scriptWaterWaves = physicsconfig.GetBoolean("ScriptWaterWaves", m_scriptWaterWaves);
                 m_wakeScale = Math.Clamp(physicsconfig.GetFloat("WakeScale", m_wakeScale), 0f, 5f);
+                m_jointWindScale = Math.Clamp(physicsconfig.GetFloat("JointWindScale", m_jointWindScale), 0f, 100f);
+                m_avatarWeight = physicsconfig.GetBoolean("AvatarWeight", m_avatarWeight);
                 if (physicsconfig.GetBoolean("Wakes", true) && m_wakeScale > 0f)
                     m_wake = new PhysXWakeField(physicsconfig.GetFloat("WakeLife", 20f));
 
@@ -556,6 +571,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
             m_api.OnContactReport = OnContact;
             m_api.OnTriggerReport = OnTrigger;
+            m_joints = new PhysXJointSet(this, m_api);
 
             m_frameWorkScene.RegisterModuleInterface<PhysicsScene>(this);
             m_lastFrame = Util.GetTimeStamp();
@@ -602,6 +618,10 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 m_frameWorkScene.EventManager.OnMakeRootAgent += OnMakeRootAgent;
                 m_frameWorkScene.EventManager.OnRemovePresence += OnRemovePresence;
             }
+
+            IWindModule wind = m_frameWorkScene.RequestModuleInterface<IWindModule>();
+            if (wind != null)
+                m_joints.WindAt = p => wind.WindSpeed((int)p.X, (int)p.Y, (int)p.Z);
 
             PhysXWavesRpc.Add(this);
             m_frameWorkScene.PhysicsEnabled = true;
@@ -830,6 +850,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                         m_characters[i].Step(m_fixedStep, m_gravity);
                     foreach (PhysXPrim prim in m_activePrims)
                         prim.PreStep(m_fixedStep, m_gravity);
+                    m_joints.ApplyWind(m_jointWindScale, now);
 
                     m_api.Step(m_fixedStep);
                     m_stepTime -= m_fixedStep;
@@ -843,7 +864,11 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 }
 
                 if (steps > 0)
+                {
                     ReportTriggerPairs();
+                    if (m_joints.Count > 0)
+                        m_joints.CheckBroken();
+                }
 
                 if (steps > 0 && m_kinematicPrims.Count > 0)
                 {
@@ -950,6 +975,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                     foreach (PhysXCharacter character in m_characters)
                         character.Release();
                     m_characters.Clear();
+                    m_joints.Clear();
                     foreach (PhysXPrim prim in m_prims)
                         prim.Release(false);
                     m_prims.Clear();

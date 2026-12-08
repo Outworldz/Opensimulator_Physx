@@ -161,6 +161,16 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
         internal bool IsDynamic { get { return m_isDynamic; } }
 
+        /// <summary>The prim whose actor carries this one: its linkset root, or itself.</summary>
+        internal PhysXPrim Root { get { return m_parent ?? this; } }
+
+        /// <summary>This prim's own actor; a linked child has none (see Root).</summary>
+        internal IntPtr Actor { get { return m_actor; } }
+
+        /// <summary>Pose in the root's frame (identity for a root).</summary>
+        internal Vector3 LocalPosition { get { return m_localPos; } }
+        internal Quaternion LocalRotation { get { return m_localRot; } }
+
         private bool WantsDynamic
         {
             // Physical phantoms and volume detects move too, as in ubOde; their
@@ -251,6 +261,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 if (m_isDynamic && m_children.Count > 0)
                     m_api.SetBodyMass(m_actor, TotalMass);
             }
+            m_scene.Joints?.ActorBuilt(this);
             m_log.DebugFormat("[PHYSX] {0}: {1} {2} {3}{4}", Name, m_isDynamic ? "dynamic" : m_isKinematic ? "kinematic" : "static", kind, m_size,
                 m_children.Count > 0 ? " + " + m_children.Count + " linked" : "");
         }
@@ -374,12 +385,12 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             m_localRot = inverse * worldRot;
         }
 
-        private Vector3 WorldPosition
+        internal Vector3 WorldPosition
         {
             get { return m_parent == null ? m_position : m_parent.m_position + m_localPos * m_parent.m_orientation; }
         }
 
-        private Quaternion WorldRotation
+        internal Quaternion WorldRotation
         {
             get { return m_parent == null ? m_orientation : m_parent.m_orientation * m_localRot; }
         }
@@ -701,6 +712,16 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             m_api.AddBodyForceAtLocalPos(m_actor, force, localPos);
         }
 
+        /// <summary>A world-frame force (N) at a world point, on the body that carries this prim. Under the scene lock.</summary>
+        internal void AddForceAtWorldPoint(Vector3 force, Vector3 point)
+        {
+            PhysXPrim root = Root;
+            if (!root.m_isDynamic || root.m_actor == IntPtr.Zero)
+                return;
+            m_api.GetActorPose(root.m_actor, out Vector3 pos, out Quaternion rot);
+            m_api.AddBodyForceAtLocalPos(root.m_actor, force, (point - pos) * Quaternion.Inverse(rot));
+        }
+
         internal void WakeForVehicle()
         {
             if (!m_selected)
@@ -783,6 +804,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         /// <summary>Drop this prim's own actor and every shape attached to it. Called under the scene lock.</summary>
         private void ReleaseActor()
         {
+            if (m_actor != IntPtr.Zero)
+                m_scene.Joints?.ActorReleasing(m_actor);   // joints go before the actor they hold
             if (m_isDynamic)
                 m_scene.SetPrimActive(this, false);
             if (m_isKinematic)
@@ -815,6 +838,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         internal void Release(bool rebuild = true)
         {
             m_released = true;
+            m_scene.Joints?.PrimGone(this);
             if (m_parent != null)
             {
                 PhysXPrim root = m_parent;

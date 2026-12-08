@@ -665,6 +665,116 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
         #endregion
 
+        #region Joints
+
+        /// <summary>
+        /// A D6 joint between two actors, or between an actor and the world when
+        /// one of them is zero. Each frame is given in its own actor's frame (in
+        /// world space for the world side). The frame's X axis is the twist axis.
+        /// Every axis starts locked; SetJointLimits frees what should move.
+        /// </summary>
+        public IntPtr CreateJoint(IntPtr actor0, Vector3 pos0, Quaternion rot0, IntPtr actor1, Vector3 pos1, Quaternion rot1)
+        {
+            PxTransform frame0 = ToTransform(pos0, rot0);
+            PxTransform frame1 = ToTransform(pos1, rot1);
+            PxD6Joint* joint = phys_PxD6JointCreate(s_physics, (PxRigidActor*)actor0, &frame0, (PxRigidActor*)actor1, &frame1);
+            return (IntPtr)joint;
+        }
+
+        /// <summary>
+        /// slack: metres the two frames may drift apart (0 = a rigid pin).
+        /// swing and twist: radians each way (0 = locked, pi or more = free).
+        /// stiffness and damping soften the limits (0 = hard stops).
+        /// </summary>
+        public void SetJointLimits(IntPtr joint, float slack, float swing, float twist, float stiffness, float damping)
+        {
+            PxD6Joint* j = (PxD6Joint*)joint;
+            // PhysX treats a limit with any spring value as soft. A soft limit with no
+            // stiffness holds nothing, so damping alone must leave the limit hard.
+            PxSpring spring = stiffness > 0f
+                ? new PxSpring { stiffness = stiffness, damping = damping }
+                : new PxSpring { stiffness = 0f, damping = 0f };
+
+            // Slack opens the gap along the chain only (the frame's X axis), like the rope
+            // between two planks; sideways stays locked. A free 3D distance limit let the
+            // whole chain slop about and blew a ten-plank bridge apart.
+            PxD6Joint_setMotion_mut(j, PxD6Axis.X, slack > 0f ? PxD6Motion.Limited : PxD6Motion.Locked);
+            PxD6Joint_setMotion_mut(j, PxD6Axis.Y, PxD6Motion.Locked);
+            PxD6Joint_setMotion_mut(j, PxD6Axis.Z, PxD6Motion.Locked);
+            if (slack > 0f)
+            {
+                PxTolerancesScale scale = PxTolerancesScale_new(1f, 10f);
+                PxJointLinearLimitPair limit = stiffness > 0f
+                    ? PxJointLinearLimitPair_new_1(0f, slack, &spring)
+                    : PxJointLinearLimitPair_new(&scale, 0f, slack, -1f);
+                PxD6Joint_setLinearLimit_mut(j, PxD6Axis.X, &limit);
+            }
+
+            const float MinAngle = 0.001f;
+            if (twist <= 0f)
+                PxD6Joint_setMotion_mut(j, PxD6Axis.Twist, PxD6Motion.Locked);
+            else if (twist >= MathF.PI)
+                PxD6Joint_setMotion_mut(j, PxD6Axis.Twist, PxD6Motion.Free);
+            else
+            {
+                float t = Math.Max(twist, MinAngle);
+                PxJointAngularLimitPair limit = stiffness > 0f ? PxJointAngularLimitPair_new_1(-t, t, &spring) : PxJointAngularLimitPair_new(-t, t, -1f);
+                PxD6Joint_setTwistLimit_mut(j, &limit);
+                PxD6Joint_setMotion_mut(j, PxD6Axis.Twist, PxD6Motion.Limited);
+            }
+
+            PxD6Motion swingMotion = swing <= 0f ? PxD6Motion.Locked : swing >= MathF.PI ? PxD6Motion.Free : PxD6Motion.Limited;
+            if (swingMotion == PxD6Motion.Limited)
+            {
+                float s = Math.Min(Math.Max(swing, MinAngle), MathF.PI * 0.99f);
+                PxJointLimitCone cone = stiffness > 0f ? PxJointLimitCone_new_1(s, s, &spring) : PxJointLimitCone_new(s, s, -1f);
+                PxD6Joint_setSwingLimit_mut(j, &cone);
+            }
+            PxD6Joint_setMotion_mut(j, PxD6Axis.Swing1, swingMotion);
+            PxD6Joint_setMotion_mut(j, PxD6Axis.Swing2, swingMotion);
+        }
+
+        /// <summary>Force (N) and torque (N m) that break the joint; 0 = never.</summary>
+        public void SetJointBreakForce(IntPtr joint, float force, float torque)
+        {
+            PxJoint_setBreakForce_mut((PxJoint*)joint,
+                force > 0f ? force : float.MaxValue, torque > 0f ? torque : float.MaxValue);
+        }
+
+        public bool IsJointBroken(IntPtr joint)
+        {
+            return (PxJoint_getConstraintFlags((PxJoint*)joint) & PxConstraintFlags.Broken) != 0;
+        }
+
+        /// <summary>The force and torque the joint applied in the last step.</summary>
+        public void GetJointForce(IntPtr joint, out Vector3 force, out Vector3 torque)
+        {
+            PxVec3 f, t;
+            PxConstraint* constraint = PxJoint_getConstraint((PxJoint*)joint);
+            PxConstraint_getForce(constraint, &f, &t);
+            force = new Vector3(f.x, f.y, f.z);
+            torque = new Vector3(t.x, t.y, t.z);
+        }
+
+        public void ReleaseJoint(IntPtr joint)
+        {
+            if (joint != IntPtr.Zero)
+                PxJoint_release_mut((PxJoint*)joint);
+        }
+
+        /// <summary>
+        /// More solver passes for a body in a chain: with the default 4 a long chain
+        /// stretches and jitters. Damping lets a swinging chain settle.
+        /// </summary>
+        public void SetChainBody(IntPtr body, uint positionIterations, uint velocityIterations, float linearDamping, float angularDamping)
+        {
+            PxRigidDynamic_setSolverIterationCounts_mut((PxRigidDynamic*)body, positionIterations, velocityIterations);
+            PxRigidBody_setLinearDamping_mut((PxRigidBody*)body, linearDamping);
+            PxRigidBody_setAngularDamping_mut((PxRigidBody*)body, angularDamping);
+        }
+
+        #endregion
+
         #region Character controllers
 
         /// <summary>

@@ -1,0 +1,461 @@
+/*
+ * Copyright (c) Contributors, http://opensimulator.org/
+ * See CONTRIBUTORS.TXT for a full list of copyright holders.
+ *
+ * Redistribution and use in source and binary forms, with or without
+ * modification, are permitted provided that the following conditions are met:
+ *     * Redistributions of source code must retain the above copyright
+ *       notice, this list of conditions and the following disclaimer.
+ *     * Redistributions in binary form must reproduce the above copyright
+ *       notice, this list of conditions and the following disclaimer in the
+ *       documentation and/or other materials provided with the distribution.
+ *     * Neither the name of the OpenSimulator Project nor the
+ *       names of its contributors may be used to endorse or promote products
+ *       derived from this software without specific prior written permission.
+ *
+ * THIS SOFTWARE IS PROVIDED BY THE DEVELOPERS ``AS IS'' AND ANY
+ * EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+ * WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+ * DISCLAIMED. IN NO EVENT SHALL THE CONTRIBUTORS BE LIABLE FOR ANY
+ * DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES
+ * (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES;
+ * LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND
+ * ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+ * (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+ * SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+ */
+
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using log4net;
+using OpenMetaverse;
+
+namespace OpenSim.Region.PhysicsModule.PhysX
+{
+    /// <summary>How a joint may move. Angles in radians, lengths in metres, forces in newtons.</summary>
+    public struct PhysXJointParams
+    {
+        public float Swing;         // bend each way about the two axes across the joint
+        public float Twist;         // roll each way about the axis along the chain
+        public float Slack;         // how far the two ends may drift apart
+        public float BreakForce;    // 0 = never breaks
+        public float BreakTorque;   // 0 = never breaks
+        public float Stiffness;     // 0 = hard limits
+        public float Damping;       // limit damping, and the bodies' angular damping
+
+        public static PhysXJointParams Default
+        {
+            get
+            {
+                return new PhysXJointParams
+                {
+                    Swing = 30f * MathF.PI / 180f,
+                    Twist = 10f * MathF.PI / 180f,
+                    Damping = 0.5f,
+                };
+            }
+        }
+    }
+
+    /// <summary>
+    /// One joint: two prims (B null = a fixed point in the world), where the
+    /// joint sits in each prim's own frame, and how it may move. The native
+    /// joint comes and goes with the prims' actors; the joint itself stays.
+    /// </summary>
+    public class PhysXJoint
+    {
+        public int Id;
+        public PhysXPrim A;
+        public PhysXPrim B;
+        public Vector3 PosA;            // in A's frame
+        public Quaternion RotA;
+        public Vector3 PosB;            // in B's frame, or in the world when B is null
+        public Quaternion RotB;
+        public PhysXJointParams Params;
+        public bool Broken;
+
+        internal IntPtr Native;
+        internal IntPtr ActorA;         // the actors the native joint was made on
+        internal IntPtr ActorB;
+
+        public bool Live { get { return Native != IntPtr.Zero; } }
+    }
+
+    /// <summary>
+    /// A region's joints (rope bridges, chains). Prims rebuild their PhysX actor
+    /// when selected, resized, linked and so on; the joints on the old actor are
+    /// released first and made again on the new one. A joint is live while at
+    /// least one end is a moving (dynamic) body. Every method runs under the
+    /// scene's simulation lock.
+    /// </summary>
+    public class PhysXJointSet
+    {
+        private static readonly ILog m_log = LogManager.GetLogger(MethodBase.GetCurrentMethod().DeclaringType);
+
+        // Chain bodies get more solver passes than the default 4/1, or a long chain stretches.
+        private const uint PositionIterations = 16;
+        private const uint VelocityIterations = 4;
+        private const float LinearDamping = 0.05f;
+
+        private readonly PhysXScene m_scene;
+        private readonly PhysXApi m_api;
+        private readonly Dictionary<int, PhysXJoint> m_joints = new Dictionary<int, PhysXJoint>();
+        private int m_nextId = 1;
+
+        /// <summary>Called when a joint snaps under its break force, after it is gone.</summary>
+        public Action<PhysXJoint> OnBroken;
+
+        internal PhysXJointSet(PhysXScene scene, PhysXApi api)
+        {
+            m_scene = scene;
+            m_api = api;
+        }
+
+        public int Count { get { return m_joints.Count; } }
+
+        public PhysXJoint Get(int id)
+        {
+            m_joints.TryGetValue(id, out PhysXJoint joint);
+            return joint;
+        }
+
+        /// <summary>The joints on a prim, either end.</summary>
+        public List<PhysXJoint> On(PhysXPrim prim)
+        {
+            List<PhysXJoint> found = new List<PhysXJoint>();
+            foreach (PhysXJoint joint in m_joints.Values)
+                if (joint.A == prim || joint.B == prim)
+                    found.Add(joint);
+            return found;
+        }
+
+        /// <summary>True when the prim, or the linkset it is in, is held by a joint.</summary>
+        public bool IsJointed(PhysXPrim prim)
+        {
+            PhysXPrim root = prim.Root;
+            foreach (PhysXJoint joint in m_joints.Values)
+                if (joint.A.Root == root || (joint.B != null && joint.B.Root == root))
+                    return true;
+            return false;
+        }
+
+        #region Making joints
+
+        /// <summary>
+        /// Join two prims at the middle of the gap between them: each prim's box
+        /// is left along the line between their centres, and the joint sits halfway
+        /// between the two exit points. Its twist axis runs from A to B.
+        /// </summary>
+        public PhysXJoint Join(PhysXPrim a, PhysXPrim b, PhysXJointParams p)
+        {
+            if (a == null || b == null || a == b)
+                return null;
+            Vector3 pa = a.WorldPosition, pb = b.WorldPosition;
+            Vector3 d = pb - pa;
+            if (d.LengthSquared() < 1e-8f)
+                return null;
+            Vector3 exitA = pa + d * BoxExit(a, d);
+            Vector3 exitB = pb - d * BoxExit(b, -d);
+            Vector3 point = (exitA + exitB) * 0.5f;
+            return Add(a, b, point, AlongX(d), p);
+        }
+
+        /// <summary>Fix a prim to a point in the world. The twist axis runs from the point to the prim.</summary>
+        public PhysXJoint Anchor(PhysXPrim a, Vector3 point, PhysXJointParams p)
+        {
+            if (a == null)
+                return null;
+            Vector3 d = a.WorldPosition - point;
+            if (d.LengthSquared() < 1e-8f)
+                d = Vector3.UnitX * a.WorldRotation;
+            return Add(a, null, point, AlongX(d), p);
+        }
+
+        /// <summary>A joint at a world pose, stored in each prim's own frame.</summary>
+        private PhysXJoint Add(PhysXPrim a, PhysXPrim b, Vector3 point, Quaternion frame, PhysXJointParams p)
+        {
+            PhysXJoint joint = new PhysXJoint { A = a, B = b, Params = p };
+            ToLocal(a, point, frame, out joint.PosA, out joint.RotA);
+            if (b == null)
+            {
+                joint.PosB = point;
+                joint.RotB = frame;
+            }
+            else
+                ToLocal(b, point, frame, out joint.PosB, out joint.RotB);
+            return Restore(joint);
+        }
+
+        /// <summary>Add a joint whose frames are already known (made earlier, saved with the prims).</summary>
+        public PhysXJoint Restore(PhysXJoint joint)
+        {
+            joint.Id = m_nextId++;
+            m_joints[joint.Id] = joint;
+            TryMake(joint);
+            m_log.DebugFormat("[PHYSX] {0}: joint {1} {2} - {3}, {4}", m_scene.PhysicsSceneName, joint.Id,
+                joint.A.Name, joint.B == null ? "world " + joint.PosB : joint.B.Name, joint.Live ? "live" : "waiting for a moving end");
+            return joint;
+        }
+
+        public bool Remove(int id)
+        {
+            if (!m_joints.TryGetValue(id, out PhysXJoint joint))
+                return false;
+            Unmake(joint);
+            m_joints.Remove(id);
+            return true;
+        }
+
+        public int RemoveAll(PhysXPrim prim)
+        {
+            List<PhysXJoint> gone = On(prim);
+            foreach (PhysXJoint joint in gone)
+                Remove(joint.Id);
+            return gone.Count;
+        }
+
+        // Twist axis X along d. Shortest arc from +X, so a level d keeps the frame's Z up.
+        private static Quaternion AlongX(Vector3 d)
+        {
+            d = Vector3.Normalize(d);
+            float dot = Math.Clamp(Vector3.Dot(Vector3.UnitX, d), -1f, 1f);
+            if (dot > 0.99999f)
+                return Quaternion.Identity;
+            if (dot < -0.99999f)
+                return Quaternion.CreateFromAxisAngle(Vector3.UnitZ, MathF.PI);
+            Vector3 axis = Vector3.Normalize(Vector3.Cross(Vector3.UnitX, d));
+            return Quaternion.CreateFromAxisAngle(axis, MathF.Acos(dot));
+        }
+
+        // How far along d (as a fraction of d) the ray from the prim's centre leaves its box.
+        private static float BoxExit(PhysXPrim prim, Vector3 d)
+        {
+            Vector3 local = d * Quaternion.Inverse(prim.WorldRotation);
+            Vector3 half = prim.Size * 0.5f;
+            float t = 1f;
+            if (Math.Abs(local.X) > 1e-6f) t = Math.Min(t, half.X / Math.Abs(local.X));
+            if (Math.Abs(local.Y) > 1e-6f) t = Math.Min(t, half.Y / Math.Abs(local.Y));
+            if (Math.Abs(local.Z) > 1e-6f) t = Math.Min(t, half.Z / Math.Abs(local.Z));
+            return t;
+        }
+
+        // A world pose in a prim's own frame, the same way PhysXPrim keeps a child's local pose.
+        private static void ToLocal(PhysXPrim prim, Vector3 point, Quaternion frame, out Vector3 pos, out Quaternion rot)
+        {
+            Quaternion inverse = Quaternion.Inverse(prim.WorldRotation);
+            pos = (point - prim.WorldPosition) * inverse;
+            rot = inverse * frame;
+        }
+
+        // A pose in a prim's frame moved into the frame of the actor that carries it (its root).
+        private static void InActor(PhysXPrim prim, Vector3 pos, Quaternion rot, out Vector3 actorPos, out Quaternion actorRot)
+        {
+            if (prim.Root == prim)
+            {
+                actorPos = pos;
+                actorRot = rot;
+                return;
+            }
+            actorPos = prim.LocalPosition + pos * prim.LocalRotation;
+            actorRot = prim.LocalRotation * rot;
+        }
+
+        #endregion
+
+        #region Native joints follow the actors
+
+        /// <summary>Make the native joint if both ends have an actor and one of them moves.</summary>
+        private void TryMake(PhysXJoint joint)
+        {
+            if (joint.Live || joint.Broken)
+                return;
+            PhysXPrim rootA = joint.A.Root;
+            PhysXPrim rootB = joint.B?.Root;
+            IntPtr actorA = rootA.Actor;
+            IntPtr actorB = rootB == null ? IntPtr.Zero : rootB.Actor;
+            if (actorA == IntPtr.Zero || (rootB != null && actorB == IntPtr.Zero) || rootA == rootB)
+                return;
+            if (!rootA.IsDynamic && (rootB == null || !rootB.IsDynamic))
+                return;
+
+            InActor(joint.A, joint.PosA, joint.RotA, out Vector3 posA, out Quaternion rotA);
+            Vector3 posB = joint.PosB;
+            Quaternion rotB = joint.RotB;
+            if (joint.B != null)
+                InActor(joint.B, joint.PosB, joint.RotB, out posB, out rotB);
+
+            IntPtr native = m_api.CreateJoint(actorA, posA, rotA, actorB, posB, rotB);
+            if (native == IntPtr.Zero)
+            {
+                m_log.WarnFormat("[PHYSX] {0}: could not make joint {1} on {2}", m_scene.PhysicsSceneName, joint.Id, joint.A.Name);
+                return;
+            }
+            PhysXJointParams p = joint.Params;
+            m_api.SetJointLimits(native, p.Slack, p.Swing, p.Twist, p.Stiffness, p.Damping);
+            m_api.SetJointBreakForce(native, p.BreakForce, p.BreakTorque);
+            joint.Native = native;
+            joint.ActorA = actorA;
+            joint.ActorB = actorB;
+
+            if (rootA.IsDynamic)
+                m_api.SetChainBody(actorA, PositionIterations, VelocityIterations, LinearDamping, p.Damping);
+            if (rootB != null && rootB.IsDynamic)
+                m_api.SetChainBody(actorB, PositionIterations, VelocityIterations, LinearDamping, p.Damping);
+        }
+
+        private void Unmake(PhysXJoint joint)
+        {
+            if (!joint.Live)
+                return;
+            m_api.ReleaseJoint(joint.Native);
+            joint.Native = IntPtr.Zero;
+            joint.ActorA = IntPtr.Zero;
+            joint.ActorB = IntPtr.Zero;
+        }
+
+        /// <summary>An actor is about to be released: release the native joints on it first.</summary>
+        internal void ActorReleasing(IntPtr actor)
+        {
+            if (actor == IntPtr.Zero || m_joints.Count == 0)
+                return;
+            foreach (PhysXJoint joint in m_joints.Values)
+                if (joint.Live && (joint.ActorA == actor || joint.ActorB == actor))
+                    Unmake(joint);
+        }
+
+        /// <summary>A root (re)built its actor: make the joints on it, or on its linked parts, again.</summary>
+        internal void ActorBuilt(PhysXPrim root)
+        {
+            if (m_joints.Count == 0)
+                return;
+            foreach (PhysXJoint joint in m_joints.Values)
+            {
+                if (joint.Live)
+                {
+                    // Still on an actor this prim no longer has (a dynamic end turned static, say): remake.
+                    if (joint.A.Root.Actor == joint.ActorA && (joint.B == null || joint.B.Root.Actor == joint.ActorB))
+                        continue;
+                    Unmake(joint);
+                }
+                if (joint.A.Root == root || (joint.B != null && joint.B.Root == root))
+                    TryMake(joint);
+            }
+            // A dynamic end that turned static leaves a static-static pair: it waits.
+        }
+
+        /// <summary>The prim left the scene (deleted, taken, crossed): its joints go too.</summary>
+        internal void PrimGone(PhysXPrim prim)
+        {
+            if (m_joints.Count > 0)
+                RemoveAll(prim);
+        }
+
+        /// <summary>After the steps of a frame: find joints that broke under their break force.</summary>
+        internal void CheckBroken()
+        {
+            List<PhysXJoint> broken = null;
+            foreach (PhysXJoint joint in m_joints.Values)
+            {
+                if (joint.Live && m_api.IsJointBroken(joint.Native))
+                    (broken ??= new List<PhysXJoint>()).Add(joint);
+            }
+            if (broken == null)
+                return;
+            foreach (PhysXJoint joint in broken)
+            {
+                Unmake(joint);
+                joint.Broken = true;
+                m_joints.Remove(joint.Id);
+                m_log.InfoFormat("[PHYSX] {0}: joint {1} between {2} and {3} broke", m_scene.PhysicsSceneName, joint.Id,
+                    joint.A.Name, joint.B == null ? "the world" : joint.B.Name);
+                OnBroken?.Invoke(joint);
+            }
+        }
+
+        public void GetForce(PhysXJoint joint, out Vector3 force, out Vector3 torque)
+        {
+            force = Vector3.Zero;
+            torque = Vector3.Zero;
+            if (joint.Live)
+                m_api.GetJointForce(joint.Native, out force, out torque);
+        }
+
+        /// <summary>The scene is going: release every native joint before the actors.</summary>
+        internal void Clear()
+        {
+            foreach (PhysXJoint joint in m_joints.Values)
+                Unmake(joint);
+            m_joints.Clear();
+        }
+
+        #endregion
+
+        #region Wind
+
+        // Air: 0.5 * density 1.2 kg/m3 * drag coefficient 1.2.
+        private const float AirDrag = 0.72f;
+        private const double WindSampleInterval = 0.5;
+        private readonly Dictionary<PhysXPrim, Vector3> m_windAt = new Dictionary<PhysXPrim, Vector3>();
+        private double m_nextWindSample;
+
+        /// <summary>Wind (m/s) at a point in the region; null = no wind. The scene sets it from the wind module.</summary>
+        public Func<Vector3, Vector3> WindAt;
+
+        /// <summary>
+        /// Before each step: push every moving jointed body with the wind, drag =
+        /// AirDrag * area facing the wind * |v| * v, v = wind - body velocity. The
+        /// wind is sampled twice a second. Only jointed bodies: a bridge, not every crate.
+        /// now is a clock in seconds.
+        /// </summary>
+        internal void ApplyWind(float scale, double now)
+        {
+            if (WindAt == null || scale <= 0f || m_joints.Count == 0)
+                return;
+
+            if (now >= m_nextWindSample)
+            {
+                m_nextWindSample = now + WindSampleInterval;
+                m_windAt.Clear();
+            }
+
+            m_blown.Clear();
+            foreach (PhysXJoint joint in m_joints.Values)
+            {
+                if (!joint.Live)
+                    continue;
+                Blow(joint.A.Root, scale);
+                if (joint.B != null)
+                    Blow(joint.B.Root, scale);
+            }
+        }
+
+        // Bodies already pushed this step: one push per body, however many joints it has.
+        private readonly HashSet<PhysXPrim> m_blown = new HashSet<PhysXPrim>();
+
+        private void Blow(PhysXPrim root, float scale)
+        {
+            if (!root.IsDynamic || root.Actor == IntPtr.Zero || !m_blown.Add(root))
+                return;
+
+            if (!m_windAt.TryGetValue(root, out Vector3 wind))
+            {
+                wind = WindAt(root.WorldPosition);
+                m_windAt[root] = wind;
+            }
+
+            Vector3 relative = wind - root.Velocity;
+            float speed = relative.Length();
+            if (speed < 0.01f)
+                return;
+
+            // The box's area facing the wind, from the wind direction in the body's frame.
+            Vector3 w = (relative / speed) * Quaternion.Inverse(root.WorldRotation);
+            Vector3 size = root.Size;
+            float area = Math.Abs(w.X) * size.Y * size.Z + Math.Abs(w.Y) * size.X * size.Z + Math.Abs(w.Z) * size.X * size.Y;
+            root.AddForceAtWorldPoint(relative * (AirDrag * scale * area * speed), root.WorldPosition);
+        }
+
+        #endregion
+    }
+}
