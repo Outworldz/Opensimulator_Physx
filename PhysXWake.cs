@@ -51,7 +51,9 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         // Shortest wake wave, metres. A real slow boat makes shorter ones, but the viewer draws the sea
         // with a point every 2 m, and a wave much under 8 m long comes out flat there.
         private const double MinLength = 8.0;
-        private const double MaxLength = 30.0;     // longest
+        // Longest wake wave. A real fast boat makes longer ones, but a 30 m wave half a metre high is a
+        // gentle swell nobody sees; 12 m keeps a fast boat's wake steep enough to look like a wake.
+        private const double MaxLength = 12.0;
         public const double SplashLength = 6.0;    // ripples from an object dropped in; long enough to draw
         private const float MaxAmp = 2.0f;       // the most one wake or splash can be, before WakeScale
         private const double RingWidth = 0.35;     // ring thickness, in wavelengths; wider blurs the V
