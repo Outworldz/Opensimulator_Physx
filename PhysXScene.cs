@@ -229,6 +229,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         private const int WakePingsPerMessage = 64;
         private long m_wakeSentCursor;
         private double m_nextWakeSend;
+        private double m_nextWakeLog;      // the log says what was sent at most once a minute
+        private int m_wakePingsSent;
 
         // [PhysX] ScriptWaterWaves: llWater returns the wave height instead of the flat
         // level. A test switch for wave diagnostics; SL content expects flat llWater.
@@ -426,13 +428,24 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 return;
             try
             {
+                int viewers = 0;
                 m_frameWorkScene.ForEachScenePresence(delegate (ScenePresence sp)
                 {
                     if (sp.IsNPC)
                         return;
+                    viewers++;
                     foreach (List<string> message in messages)
                         sp.ControllingClient.SendGenericMessage(WakeGenericMessage, UUID.Zero, message);
                 });
+                foreach (List<string> message in messages)
+                    m_wakePingsSent += message.Count;
+                double now = Util.GetTimeStamp();
+                if (now >= m_nextWakeLog)
+                {
+                    m_nextWakeLog = now + 60.0;
+                    m_log.InfoFormat("[PHYSX] {0}: sent {1} wake pings to {2} viewer(s) (PhysXWake)", PhysicsSceneName, m_wakePingsSent, viewers);
+                    m_wakePingsSent = 0;
+                }
             }
             catch (Exception e)
             {
