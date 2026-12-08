@@ -48,9 +48,11 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         public const float MaxReportedHeight = 1.5f;
 
         private const double Gravity = 9.81;
-        private const double MinLength = 2.0;      // shortest wake wave, metres
+        // Shortest wake wave, metres. A real slow boat makes shorter ones, but the viewer draws the sea
+        // with a point every 2 m, and a wave much under 8 m long comes out flat there.
+        private const double MinLength = 8.0;
         private const double MaxLength = 30.0;     // longest
-        private const double SplashLength = 3.0;   // ripples from an object dropped in
+        public const double SplashLength = 6.0;    // ripples from an object dropped in; long enough to draw
         private const float MaxAmp = 2.0f;       // the most one wake or splash can be, before WakeScale
         private const double RingWidth = 0.35;     // ring thickness, in wavelengths; wider blurs the V
 

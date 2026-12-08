@@ -221,16 +221,18 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         internal const float WakeInterval = 0.25f;
 
         /// <summary>
-        /// The generic message a patched viewer gets with new wake pings, twice a second: one string per
+        /// The generic message a patched viewer gets with new wake pings, five times a second: one string per
         /// ping, "x y time k speed width amp life" (region metres, Unix seconds), invariant culture.
         /// </summary>
         public const string WakeGenericMessage = "PhysXWake";
-        private const double WakeSendInterval = 0.5;
+        // Often enough that new rings near a boat arrive in small steps, not in visible jumps.
+        private const double WakeSendInterval = 0.2;
         private const int WakePingsPerMessage = 64;
         private long m_wakeSentCursor;
         private double m_nextWakeSend;
         private double m_nextWakeLog;      // the log says what was sent at most once a minute
         private int m_wakePingsSent;
+        private double m_wakeLongest, m_wakeShortest = double.MaxValue, m_wakeHighest;
 
         // [PhysX] ScriptWaterWaves: llWater returns the wave height instead of the flat
         // level. A test switch for wave diagnostics; SL content expects flat llWater.
@@ -405,7 +407,13 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                     break;
                 List<string> message = new List<string>(pings.Count);
                 foreach (PhysXWakeField.WakeRecord p in pings)
+                {
                     message.Add(FormatWakePing(p, m_regionOriginX, m_regionOriginY, wake.Life));
+                    double length = 2.0 * Math.PI / p.K;
+                    m_wakeLongest = Math.Max(m_wakeLongest, length);
+                    m_wakeShortest = Math.Min(m_wakeShortest, length);
+                    m_wakeHighest = Math.Max(m_wakeHighest, p.Amp);
+                }
                 messages.Add(message);
                 if (pings.Count < WakePingsPerMessage)
                     break;
@@ -443,8 +451,12 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 if (now >= m_nextWakeLog)
                 {
                     m_nextWakeLog = now + 60.0;
-                    m_log.InfoFormat("[PHYSX] {0}: sent {1} wake pings to {2} viewer(s) (PhysXWake)", PhysicsSceneName, m_wakePingsSent, viewers);
+                    m_log.InfoFormat(System.Globalization.CultureInfo.InvariantCulture,
+                        "[PHYSX] {0}: sent {1} wake pings to {2} viewer(s) (PhysXWake); waves {3:F1}..{4:F1} m long, ping height up to {5:F3} m",
+                        PhysicsSceneName, m_wakePingsSent, viewers, m_wakeShortest, m_wakeLongest, m_wakeHighest);
                     m_wakePingsSent = 0;
+                    m_wakeLongest = m_wakeHighest = 0;
+                    m_wakeShortest = double.MaxValue;
                 }
             }
             catch (Exception e)

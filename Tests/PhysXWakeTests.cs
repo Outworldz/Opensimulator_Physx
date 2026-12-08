@@ -44,8 +44,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             wake.AddSplash(1000, 1000, T0, 5f, 1f, 7, 1f);
             Assert.AreEqual(1, wake.Count);
 
-            // Ripples 3 m long spread at deep-water group speed, 0.5 * sqrt(g / k) = 1.08 m/s.
-            double speed = 0.5 * Math.Sqrt(9.81 / (2 * Math.PI / 3.0));
+            // Ripples spread at deep-water group speed, 0.5 * sqrt(g / k) = 1.08 m/s.
+            double speed = 0.5 * Math.Sqrt(9.81 / (2 * Math.PI / PhysXWakeField.SplashLength));
             foreach (double age in new[] { 2.0, 5.0, 9.0 })
             {
                 double bestR = 0, best = 0;
@@ -70,7 +70,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
         {
             PhysXWakeField wake = new PhysXWakeField(10f);
             wake.AddSplash(0, 0, T0, 5f, 1f, 7, 1f);
-            double c = 0.5 * Math.Sqrt(9.81 / (2 * Math.PI / 3.0));
+            double c = 0.5 * Math.Sqrt(9.81 / (2 * Math.PI / PhysXWakeField.SplashLength));
             float early = wake.HeightAt(c * 2, 0, T0 + 2, 0);
             float late = wake.HeightAt(c * 8, 0, T0 + 8, 0);
             Assert.Greater(early, late, "a ring gets lower as it spreads and ages");
@@ -100,13 +100,14 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             PhysXWakeField wake = new PhysXWakeField(100f);
             // The oldest: a splash far to the west. Its ring is 5.4 m out after 5 s.
             wake.AddSplash(-1000, 0, T0, 5f, 1f, 5, 1f);
-            Assert.AreNotEqual(0f, wake.HeightAt(-1000 + 5.4, 0, T0 + 5, 0));
+            double front = 5 * 0.5 * Math.Sqrt(9.81 / (2 * Math.PI / PhysXWakeField.SplashLength));
+            Assert.AreNotEqual(0f, wake.HeightAt(-1000 + front, 0, T0 + 5, 0));
             // Then a full buffer of wake pings far to the east.
             for (int i = 0; i < PhysXWakeField.Capacity; i++)
                 wake.AddWake(1000 + i, 0, T0 + i * 0.01, 5f, 5f, 0.25f, 9, 1f);
             Assert.AreEqual(PhysXWakeField.Capacity, wake.Count);
             Assert.LessOrEqual(wake.MaxHeight, PhysXWakeField.MaxReportedHeight);
-            Assert.AreEqual(0f, wake.HeightAt(-1000 + 5.4, 0, T0 + 5, 0), "the splash made way for the newest ping");
+            Assert.AreEqual(0f, wake.HeightAt(-1000 + front, 0, T0 + 5, 0), "the splash made way for the newest ping");
         }
 
         [Test]
