@@ -32,52 +32,103 @@ using OpenMetaverse;
 namespace OpenSim.Region.PhysicsModule.PhysX
 {
     /// <summary>
-    /// Sea waves as a sum of four Gerstner waves: height and surface normal
+    /// Sea waves as a sum of Gerstner (trochoidal) waves: height and surface normal
     /// at any point, any time, with no grid. Positions are grid-wide metres
     /// (region origin + local) and time is Unix seconds, so neighbouring
     /// regions agree at their border without talking to each other.
     /// One style value runs from a long slow ocean swell (0) to a short
-    /// choppy sea (1).
+    /// choppy sea (1). Steepness sets how far surface points are pulled toward
+    /// the crests: 0 is a plain sine sea with round crests and troughs, near 1
+    /// the crests turn into sharp peaks over wide flat troughs, as surfers want.
+    /// Everything that asks about the water (buoyancy, hover, boats, wakes,
+    /// avatars, llWater) goes through <see cref="HeightAt"/> and <see cref="NormalAt"/>
+    /// via PhysXScene.WaterHeightAt / WaterNormalAt, and the DreamStorm viewer draws
+    /// the same sum from the numbers in PhysXScene.WaveFeatures.
     /// </summary>
     public sealed class PhysXWaves
     {
-        private const int WaveCount = 4;
+        /// <summary>Number of component waves when nobody asks for another count.</summary>
+        public const int DefaultCount = 4;
+        public const int MinCount = 1;
+        public const int MaxCount = 5;
+
+        /// <summary>Steepness value meaning "follow the style", as before steepness was a setting.</summary>
+        public const float AutoSteepness = -1f;
+
+        /// <summary>
+        /// Highest steepness taken. At 1 the crests are true cusps: the surface slope there is
+        /// infinite and the normal undefined, so stop just short of it.
+        /// </summary>
+        public const float MaxSteepness = 0.95f;
+
         private const double Gravity = 9.81;
 
         // Each wave's length and turn from the main direction, relative to the first wave.
-        private static readonly double[] s_lengthRatio = { 1.0, 0.61, 0.37, 0.23 };
-        private static readonly double[] s_turnDegrees = { 0.0, 25.0, -35.0, 60.0 };
-        private static readonly double[] s_phase = { 0.0, 1.7, 4.1, 2.9 };
+        // The first four are the original sea; the fifth is a short cross chop for Count = 5.
+        private static readonly double[] s_lengthRatio = { 1.0, 0.61, 0.37, 0.23, 0.14 };
+        private static readonly double[] s_turnDegrees = { 0.0, 25.0, -35.0, 60.0, -80.0 };
+        private static readonly double[] s_phase = { 0.0, 1.7, 4.1, 2.9, 5.3 };
 
-        private readonly double[] m_dirX = new double[WaveCount];
-        private readonly double[] m_dirY = new double[WaveCount];
-        private readonly double[] m_k = new double[WaveCount];       // wave number, 2 pi / length
-        private readonly double[] m_omega = new double[WaveCount];   // angular speed, deep water sqrt(g k)
-        private readonly double[] m_amp = new double[WaveCount];
-        private readonly double[] m_steep = new double[WaveCount];   // Gerstner Q, horizontal pull toward crests
+        // Newton steps to find the rest point under a grid x,y. The loop stops when the point is
+        // within 1 mm: two or three steps almost everywhere, up to four under the sharpest crests.
+        private const int MaxNewtonSteps = 6;
+
+        private readonly int m_count;
+        private readonly double[] m_dirX;
+        private readonly double[] m_dirY;
+        private readonly double[] m_k;       // wave number, 2 pi / length
+        private readonly double[] m_omega;   // angular speed, deep water sqrt(g k): speed sqrt(g L / 2 pi)
+        private readonly double[] m_amp;
+        private readonly double[] m_steep;   // Gerstner Q, horizontal pull toward crests
+        private readonly double m_reach;     // farthest a surface point moves sideways, sum of Q A
 
         /// <summary>Highest crest above mean water, in metres.</summary>
         public float MaxHeight { get; }
 
         public bool Enabled { get { return MaxHeight > 0f; } }
 
+        /// <summary>Steepness in use, 0..MaxSteepness: the sum of Q k A over the waves.</summary>
+        public float Steepness { get; }
+
+        /// <summary>Number of component waves in use.</summary>
+        public int Count { get { return m_count; } }
+
         /// <param name="waveHeight">Crest-to-trough height of the biggest combined wave, metres.</param>
         /// <param name="waveStyle">0 = long slow swell, 1 = short choppy sea.</param>
         /// <param name="directionDegrees">Direction the waves travel, compass degrees (0 = north, 90 = east).</param>
         public PhysXWaves(float waveHeight, float waveStyle, float directionDegrees)
+            : this(waveHeight, waveStyle, directionDegrees, AutoSteepness, DefaultCount)
         {
-            double style = Math.Clamp(waveStyle, 0f, 1f);
-            double height = Math.Max(0f, waveHeight);
+        }
+
+        /// <param name="waveHeight">Crest-to-trough height of the biggest combined wave, metres.</param>
+        /// <param name="waveStyle">0 = long slow swell, 1 = short choppy sea.</param>
+        /// <param name="directionDegrees">Direction the waves travel, compass degrees (0 = north, 90 = east).</param>
+        /// <param name="steepness">0 = sine sea .. 0.95 = sharp peaked crests; negative or NaN = from the
+        /// style (0.15 for a swell up to 0.7 for chop), which is how the sea looked before this setting.</param>
+        /// <param name="count">Component waves, 1..5; 4 is the original sea, 5 adds a short cross chop.</param>
+        public PhysXWaves(float waveHeight, float waveStyle, float directionDegrees, float steepness, int count)
+        {
+            double style = Math.Clamp(float.IsNaN(waveStyle) ? 0f : waveStyle, 0f, 1f);
+            double height = float.IsNaN(waveHeight) ? 0.0 : Math.Max(0f, waveHeight);
+            m_count = Math.Clamp(count, MinCount, MaxCount);
 
             double mainLength = Lerp(120.0, 12.0, style);
-            double steepness = Lerp(0.15, 0.7, style);
+            double steep = IsAuto(steepness) ? Lerp(0.15, 0.7, style) : Math.Min(steepness, MaxSteepness);
             double spread = Lerp(0.4, 1.0, style);
 
+            m_dirX = new double[m_count];
+            m_dirY = new double[m_count];
+            m_k = new double[m_count];
+            m_omega = new double[m_count];
+            m_amp = new double[m_count];
+            m_steep = new double[m_count];
+
             double ampSum = 0;
-            for (int i = 0; i < WaveCount; i++)
+            for (int i = 0; i < m_count; i++)
                 ampSum += s_lengthRatio[i];
 
-            for (int i = 0; i < WaveCount; i++)
+            for (int i = 0; i < m_count; i++)
             {
                 double length = mainLength * s_lengthRatio[i];
                 double heading = (directionDegrees + s_turnDegrees[i] * spread) * Math.PI / 180.0;
@@ -87,10 +138,36 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 m_omega[i] = Math.Sqrt(Gravity * m_k[i]);
                 // Longer waves carry more height, as on a real sea.
                 m_amp[i] = 0.5 * height * s_lengthRatio[i] / ampSum;
-                // Q * k * A summed over the waves stays below 1, or the crests loop over.
-                m_steep[i] = m_amp[i] > 0 ? steepness / (m_k[i] * m_amp[i] * WaveCount) : 0;
+                // Q * k * A summed over the waves stays below 1, or the crests loop over:
+                // each wave gets an equal share of the steepness.
+                m_steep[i] = m_amp[i] > 0 ? steep / (m_k[i] * m_amp[i] * m_count) : 0;
+                m_reach += m_steep[i] * m_amp[i];
             }
             MaxHeight = (float)(0.5 * height);
+            Steepness = (float)steep;
+        }
+
+        /// <summary>True for a steepness that means "from the style": negative or NaN.</summary>
+        public static bool IsAuto(float steepness)
+        {
+            return float.IsNaN(steepness) || steepness < 0f;
+        }
+
+        /// <summary>
+        /// One component wave, for tests and for anyone drawing the same sea: travel direction
+        /// (unit x,y), wavelength (m), amplitude (m), speed (m/s), phase (radians) and Gerstner Q.
+        /// Height of the rest point s is A cos(k d.s - w t + phase); it moves sideways by -d Q A sin(same).
+        /// </summary>
+        public void GetWave(int i, out double dirX, out double dirY, out double length, out double amplitude,
+            out double speed, out double phase, out double q)
+        {
+            dirX = m_dirX[i];
+            dirY = m_dirY[i];
+            length = 2.0 * Math.PI / m_k[i];
+            amplitude = m_amp[i];
+            speed = m_omega[i] / m_k[i];
+            phase = s_phase[i];
+            q = m_steep[i];
         }
 
         /// <summary>
@@ -120,7 +197,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 return 0f;
             FindSource(x, y, time, out double sx, out double sy);
             double h = 0;
-            for (int i = 0; i < WaveCount; i++)
+            for (int i = 0; i < m_count; i++)
                 h += m_amp[i] * Math.Cos(Phase(i, sx, sy, time));
             return (float)h;
         }
@@ -135,7 +212,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             // point. GPU Gems 1 ch. 1 drops the terms between waves, which tilts a choppy sea.
             double xx = 1, xy = 0, xz = 0;   // slope along x
             double yx = 0, yy = 1, yz = 0;   // slope along y
-            for (int i = 0; i < WaveCount; i++)
+            for (int i = 0; i < m_count; i++)
             {
                 double phase = Phase(i, sx, sy, time);
                 double wa = m_k[i] * m_amp[i];
@@ -161,25 +238,50 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             return m_k[i] * (m_dirX[i] * x + m_dirY[i] * y) - m_omega[i] * time + s_phase[i];
         }
 
-        // Gerstner waves move surface points sideways toward the crests. Find
-        // the rest point that ends up over x,y by fixed-point steps; each step
-        // shrinks the error by the steepness (at most 0.7); eight leave under 6%.
+        // Gerstner waves move surface points sideways toward the crests, so a question about a
+        // grid x,y is about the rest point s that ends up there: solve s + D(s) = (x,y) by Newton.
+        // The Jacobian I - sum(Q k A cos * d d^T) has eigenvalues of at least 1 - Steepness (> 0.05),
+        // so it can always be inverted. Plain fixed-point steps shrink the error only by the
+        // steepness each time (0.95^8 is still 66%), which is why the peaked sea needs Newton.
         private void FindSource(double x, double y, double time, out double sx, out double sy)
         {
             sx = x;
             sy = y;
-            for (int pass = 0; pass < 8; pass++)
+            if (m_reach <= 0)
+                return;
+            for (int pass = 0; pass < MaxNewtonSteps; pass++)
             {
-                double dx = 0, dy = 0;
-                for (int i = 0; i < WaveCount; i++)
+                double px = sx, py = sy;            // where the rest point sx,sy is carried to
+                double jxx = 1, jxy = 0, jyy = 1;   // d(px,py)/d(sx,sy), symmetric
+                for (int i = 0; i < m_count; i++)
                 {
+                    double phase = Phase(i, sx, sy, time);
                     // Height is A cos(phase), so the pull toward the crest is -Q A sin(phase).
-                    double c = -m_steep[i] * m_amp[i] * Math.Sin(Phase(i, sx, sy, time));
-                    dx += m_dirX[i] * c;
-                    dy += m_dirY[i] * c;
+                    double qa = m_steep[i] * m_amp[i];
+                    double pull = qa * Math.Sin(phase);
+                    px -= m_dirX[i] * pull;
+                    py -= m_dirY[i] * pull;
+                    double qkc = qa * m_k[i] * Math.Cos(phase);
+                    jxx -= qkc * m_dirX[i] * m_dirX[i];
+                    jxy -= qkc * m_dirX[i] * m_dirY[i];
+                    jyy -= qkc * m_dirY[i] * m_dirY[i];
                 }
-                sx = x - dx;
-                sy = y - dy;
+                double ex = px - x, ey = py - y;
+                if (ex * ex + ey * ey < 1e-6)
+                    return;
+                double det = jxx * jyy - jxy * jxy;
+                double stepX = (jyy * ex - jxy * ey) / det;
+                double stepY = (jxx * ey - jxy * ex) / det;
+                // Near a sharp crest the surface is nearly vertical and a full step can overshoot:
+                // never step farther than a point can move sideways.
+                double step = Math.Sqrt(stepX * stepX + stepY * stepY);
+                if (step > m_reach)
+                {
+                    stepX *= m_reach / step;
+                    stepY *= m_reach / step;
+                }
+                sx -= stepX;
+                sy -= stepY;
             }
         }
 
