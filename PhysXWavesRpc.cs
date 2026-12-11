@@ -46,6 +46,9 @@ namespace OpenSim.Region.PhysicsModule.PhysX
     ///   password    - the instance's [RemoteAdmin] access_password (required)
     ///   height      - wave height in metres, 0..10; 0 = flat sea
     ///   style       - 0 = long slow swell .. 1 = short choppy sea
+    ///   steepness   - optional; 0 = round sine sea .. 0.95 = sharp peaked crests for surfing (more is
+    ///                 taken as 0.95); negative or "auto" = from style, the original sea. Left out = unchanged.
+    ///   count       - optional; number of component waves 1..5 (4 = the original sea). Left out = unchanged.
     ///   region_uuid - optional; left out, every PhysX region in this OpenSim process changes
     /// The change is live only: the ini files are not touched, so a restart goes back to them.
     /// </summary>
@@ -123,6 +126,31 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 message = "height and style must be numbers";
                 return 0;
             }
+            float? steepness = null;
+            object steepArg = args["steepness"];
+            if (steepArg != null && !(steepArg is string blank && blank.Trim().Length == 0))
+            {
+                if (steepArg is string auto && string.Equals(auto.Trim(), "auto", StringComparison.OrdinalIgnoreCase))
+                    steepness = PhysXWaves.AutoSteepness;
+                else if (TryGetFloat(steepArg, out float steep))
+                    steepness = steep;
+                else
+                {
+                    message = "steepness must be a number 0..0.95, or auto";
+                    return 0;
+                }
+            }
+            int? waveCount = null;
+            object countArg = args["count"];
+            if (countArg != null && !(countArg is string empty && empty.Trim().Length == 0))
+            {
+                if (!TryGetFloat(countArg, out float countValue) || countValue != Math.Floor(countValue))
+                {
+                    message = "count must be a whole number 1..5";
+                    return 0;
+                }
+                waveCount = (int)Math.Clamp(countValue, PhysXWaves.MinCount, PhysXWaves.MaxCount);
+            }
             UUID only = UUID.Zero;
             if (args["region_uuid"] is string regionText && regionText.Length > 0 && !UUID.TryParse(regionText, out only))
             {
@@ -141,7 +169,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                     refused = true;
                     continue;
                 }
-                scene.SetWaves(height, style);
+                scene.SetWaves(height, style, steepness ?? scene.WaveSteepness, waveCount ?? scene.WaveCount);
                 count++;
             }
             if (count == 0)

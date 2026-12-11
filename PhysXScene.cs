@@ -201,6 +201,10 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         private float m_waveHeight = 1f;
         private float m_waveStyle = 0.2f;
         private float m_waveDirection = 90f;
+        // [PhysX] WaveSteepness: 0 = sine sea .. 0.95 = sharp peaked crests; negative = from WaveStyle (the original sea).
+        private float m_waveSteepness = PhysXWaves.AutoSteepness;
+        // [PhysX] WaveCount: component waves, 1..5; 4 is the original sea.
+        private int m_waveCount = PhysXWaves.DefaultCount;
         private bool m_wavesFromEnvironment = true;
         private ISimulatorFeaturesModule m_simFeatures;
 
@@ -349,6 +353,24 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
         public float WaveStyle { get { return m_waveStyle; } }
 
+        /// <summary>WaveSteepness as set: 0..0.95, or negative for "from the style".</summary>
+        public float WaveSteepness { get { return m_waveSteepness; } }
+
+        /// <summary>Number of component waves, 1..5.</summary>
+        public int WaveCount { get { return m_waveCount; } }
+
+        // True when steepness and count are the original sea's, which every wave viewer draws
+        // from height, style and direction alone; then nothing new is sent to viewers.
+        private bool WaveShapeIsDefault
+        {
+            get { return PhysXWaves.IsAuto(m_waveSteepness) && m_waveCount == PhysXWaves.DefaultCount; }
+        }
+
+        private PhysXWaves MakeWaves()
+        {
+            return new PhysXWaves(m_waveHeight, m_waveStyle, m_waveDirection, m_waveSteepness, m_waveCount);
+        }
+
         /// <summary>True when password is this instance's non-empty [RemoteAdmin] access_password.</summary>
         internal bool WavePasswordMatches(string password)
         {
@@ -362,22 +384,39 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         /// </summary>
         public void SetWaves(float height, float style)
         {
+            SetWaves(height, style, m_waveSteepness, m_waveCount);
+        }
+
+        /// <summary>
+        /// As SetWaves(height, style), also setting the steepness (0 = sine sea .. 0.95 = sharp peaked
+        /// crests; negative or NaN = from the style, the original sea; above 0.95 is taken as 0.95)
+        /// and the number of component waves (1..5, 4 = the original sea).
+        /// </summary>
+        public void SetWaves(float height, float style, float steepness, int count)
+        {
             height = Math.Clamp(height, 0f, 10f);
             style = Math.Clamp(style, 0f, 1f);
-            PhysXWaves waves = new PhysXWaves(height, style, m_waveDirection);
+            steepness = PhysXWaves.IsAuto(steepness) ? PhysXWaves.AutoSteepness : Math.Min(steepness, PhysXWaves.MaxSteepness);
+            count = Math.Clamp(count, PhysXWaves.MinCount, PhysXWaves.MaxCount);
+            PhysXWaves waves = new PhysXWaves(height, style, m_waveDirection, steepness, count);
             m_waveHeight = height;
             m_waveStyle = style;
+            m_waveSteepness = steepness;
+            m_waveCount = count;
             // One reference swap: the physics step sees the old sea or the new one, never half of each.
             m_waves = waves.Enabled ? waves : null;
-            m_log.InfoFormat(System.Globalization.CultureInfo.InvariantCulture, "[PHYSX] {0}: waves now {1:F2} m, style {2:F2} (live)",
-                PhysicsSceneName, WaveHeight, m_waveStyle);
+            m_log.InfoFormat(System.Globalization.CultureInfo.InvariantCulture,
+                "[PHYSX] {0}: waves now {1:F2} m, style {2:F2}, steepness {3:F2}{4}, {5} waves (live)",
+                PhysicsSceneName, WaveHeight, m_waveStyle, waves.Steepness, PhysXWaves.IsAuto(steepness) ? " (from style)" : "", count);
             SendWavesToViewers();
         }
 
         /// <summary>
         /// Tell every viewer in or next to the region the new waves: generic message PhysXWaves with
-        /// [height, style, direction] as invariant-culture text; height 0 = flat. Viewers without the
-        /// wave patch ignore it; arrivals get the same numbers from SimulatorFeatures.
+        /// [height, style, direction] as invariant-culture text; height 0 = flat. When the steepness or
+        /// wave count is not the original sea's, [steepness, count] follow (steepness -1 = from style);
+        /// for the original sea the message stays three strings, as older wave viewers expect.
+        /// Viewers without the wave patch ignore it; arrivals get the same numbers from SimulatorFeatures.
         /// </summary>
         private void SendWavesToViewers()
         {
@@ -387,6 +426,11 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 m_waveStyle.ToString(System.Globalization.CultureInfo.InvariantCulture),
                 m_waveDirection.ToString(System.Globalization.CultureInfo.InvariantCulture)
             };
+            if (!WaveShapeIsDefault)
+            {
+                message.Add(m_waveSteepness.ToString(System.Globalization.CultureInfo.InvariantCulture));
+                message.Add(m_waveCount.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            }
             try
             {
                 // child agents too: a viewer next door draws this region's sea as well
@@ -538,6 +582,9 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 m_waveHeight = physicsconfig.GetFloat("WaveHeight", m_waveHeight);
                 m_waveStyle = physicsconfig.GetFloat("WaveStyle", m_waveStyle);
                 m_waveDirection = physicsconfig.GetFloat("WaveDirection", m_waveDirection);
+                m_waveSteepness = physicsconfig.GetFloat("WaveSteepness", m_waveSteepness);
+                m_waveSteepness = PhysXWaves.IsAuto(m_waveSteepness) ? PhysXWaves.AutoSteepness : Math.Min(m_waveSteepness, PhysXWaves.MaxSteepness);
+                m_waveCount = Math.Clamp(physicsconfig.GetInt("WaveCount", m_waveCount), PhysXWaves.MinCount, PhysXWaves.MaxCount);
                 m_wavesFromEnvironment = physicsconfig.GetBoolean("WavesFromEnvironment", m_wavesFromEnvironment);
                 m_viewerWarning = physicsconfig.GetBoolean("WaveViewerWarning", m_viewerWarning);
                 m_viewerUrl = physicsconfig.GetString("WaveViewerUrl", m_viewerUrl);
@@ -546,7 +593,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 m_viewerNames = names.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
                 if (physicsconfig.GetBoolean("Waves", false))
                 {
-                    m_waves = new PhysXWaves(m_waveHeight, m_waveStyle, m_waveDirection);
+                    m_waves = MakeWaves();
                     if (!m_waves.Enabled)
                         m_waves = null;
                 }
@@ -581,7 +628,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 m_log.InfoFormat("[PHYSX] {0}: wakes on, scale {1}, rings last {2} s", PhysicsSceneName, m_wakeScale, m_wake.Life);
             if (m_waves != null)
             {
-                m_log.InfoFormat("[PHYSX] {0}: sea waves on, crests up to {1} m", PhysicsSceneName, m_waves.MaxHeight);
+                m_log.InfoFormat(System.Globalization.CultureInfo.InvariantCulture, "[PHYSX] {0}: sea waves on, crests up to {1} m, steepness {2:F2}, {3} waves",
+                    PhysicsSceneName, m_waves.MaxHeight, m_waves.Steepness, m_waves.Count);
                 if (m_scriptWaterWaves)
                     m_log.InfoFormat("[PHYSX] {0}: ScriptWaterWaves on: llWater returns the wave height (test switch)", PhysicsSceneName);
             }
@@ -650,14 +698,15 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             if (Math.Min(turn, 360f - turn) < 1f)
                 return;
             m_waveDirection = direction;
-            m_waves = new PhysXWaves(m_waveHeight, m_waveStyle, m_waveDirection);
+            m_waves = MakeWaves();
             m_log.InfoFormat("[PHYSX] {0}: waves travel {1:F0} degrees, from the region environment", PhysicsSceneName, m_waveDirection);
         }
 
         /// <summary>
         /// This region's waves for viewers, so a viewer with the sea-waves patch
         /// draws the same surface the physics uses: { Height, Style, Direction },
-        /// the PhysXWaves constructor arguments. Null when the sea is flat.
+        /// the PhysXWaves constructor arguments, plus Steepness and Count when they are not the
+        /// original sea's (Steepness -1 = from style). Null when the sea is flat.
         /// </summary>
         public OSDMap WaveFeatures()
         {
@@ -667,6 +716,11 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             waves["Height"] = OSD.FromReal(m_waveHeight);
             waves["Style"] = OSD.FromReal(m_waveStyle);
             waves["Direction"] = OSD.FromReal(m_waveDirection);
+            if (!WaveShapeIsDefault)
+            {
+                waves["Steepness"] = OSD.FromReal(m_waveSteepness);
+                waves["Count"] = OSD.FromInteger(m_waveCount);
+            }
             return waves;
         }
 
