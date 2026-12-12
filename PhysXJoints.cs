@@ -432,6 +432,29 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         public Func<Vector3, Vector3> WindAt;
 
         /// <summary>
+        /// Gust level 0-100 of the region's GustyWind; null or 0 = no flutter. The wind itself only changes about
+        /// once a second, so the quick 1-3 Hz flutter inside a gust is added here. Sampled with the wind.
+        /// </summary>
+        public Func<float> GustLevel;
+        private float m_gustLevel;
+
+        // How much the flutter adds at gust level 100: the push swings 25% either way.
+        private const float TurbulenceShare = 0.25f;
+
+        /// <summary>
+        /// Flutter between -1 and 1: three sines at 1.1, 1.9 and 2.7 Hz, their phases taken from the position so
+        /// planks a few metres apart do not move in step.
+        /// </summary>
+        public static float Turbulence(double now, Vector3 at)
+        {
+            double p = at.X * 0.37 + at.Y * 0.53 + at.Z * 0.29;
+            double s = Math.Sin(2.0 * Math.PI * 1.1 * now + p)
+                     + 0.7 * Math.Sin(2.0 * Math.PI * 1.9 * now + p * 1.7)
+                     + 0.5 * Math.Sin(2.0 * Math.PI * 2.7 * now + p * 2.3);
+            return (float)(s / 2.2);
+        }
+
+        /// <summary>
         /// Before each step: push every moving jointed body with the wind, drag =
         /// AirDrag * area facing the wind * |v| * v, v = wind - body velocity. The
         /// wind is sampled twice a second. Only jointed bodies: a bridge, not every crate.
@@ -446,6 +469,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             {
                 m_nextWindSample = now + WindSampleInterval;
                 m_windAt.Clear();
+                float level = GustLevel != null ? GustLevel() : 0f;
+                m_gustLevel = float.IsNaN(level) ? 0f : Math.Clamp(level, 0f, 100f);
             }
 
             m_blown.Clear();
@@ -453,16 +478,16 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             {
                 if (!joint.Live)
                     continue;
-                Blow(joint.A.Root, scale);
+                Blow(joint.A.Root, scale, now);
                 if (joint.B != null)
-                    Blow(joint.B.Root, scale);
+                    Blow(joint.B.Root, scale, now);
             }
         }
 
         // Bodies already pushed this step: one push per body, however many joints it has.
         private readonly HashSet<PhysXPrim> m_blown = new HashSet<PhysXPrim>();
 
-        private void Blow(PhysXPrim root, float scale)
+        private void Blow(PhysXPrim root, float scale, double now)
         {
             if (!root.IsDynamic || root.Actor == IntPtr.Zero || !m_blown.Add(root))
                 return;
@@ -472,6 +497,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 wind = WindAt(root.WorldPosition);
                 m_windAt[root] = wind;
             }
+            if (m_gustLevel > 0f)
+                wind *= 1f + TurbulenceShare * (m_gustLevel / 100f) * Turbulence(now, root.WorldPosition);
 
             Vector3 relative = wind - root.Velocity;
             float speed = relative.Length();

@@ -669,7 +669,21 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
             IWindModule wind = m_frameWorkScene.RequestModuleInterface<IWindModule>();
             if (wind != null)
+            {
                 m_joints.WindAt = p => wind.WindSpeed((int)p.X, (int)p.Y, (int)p.Z);
+                // GustyWind's gust level (also changed live by osSetWindParam); any other wind = no flutter
+                m_joints.GustLevel = () =>
+                {
+                    try
+                    {
+                        return wind.WindActiveModelPluginName == "GustyWind" ? wind.WindParamGet("GustyWind", "gust_level") : 0f;
+                    }
+                    catch (Exception)
+                    {
+                        return 0f;
+                    }
+                };
+            }
 
             PhysXWavesRpc.Add(this);
             m_frameWorkScene.PhysicsEnabled = true;

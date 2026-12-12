@@ -305,6 +305,73 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             Assert.AreEqual(still, Mean(() => middle.Position.Y, 3000), 0.08f, "and swings about the middle again when the wind stops");
         }
 
+        [Test]
+        public void TurbulenceIsBetweenOneAndThreeHertz()
+        {
+            // Zero crossings in 10 s: a 1 Hz signal crosses 20 times, 3 Hz 60 times.
+            var at = new Vector3(120f, 128f, 30f);
+            int crossings = 0;
+            float last = PhysXJointSet.Turbulence(0.0, at);
+            for (double t = 0.01; t <= 10.0; t += 0.01)
+            {
+                float v = PhysXJointSet.Turbulence(t, at);
+                Assert.LessOrEqual(Math.Abs(v), 1.0001f, "turbulence stays within -1..1");
+                if ((v > 0f) != (last > 0f))
+                    crossings++;
+                last = v;
+            }
+            Assert.That(crossings, Is.InRange(20, 60));
+            Assert.AreNotEqual(PhysXJointSet.Turbulence(3.3, at), PhysXJointSet.Turbulence(3.3, at + new Vector3(4f, 0f, 0f)),
+                "planks a few metres apart do not flutter in step");
+        }
+
+        [Test]
+        public void GustLevelMakesTheBridgeFlutter()
+        {
+            float Shake(Func<float> gustLevel)
+            {
+                m_physics.Dispose();
+                m_physics = MakeScene(c => c.Set("JointWindScale", 10f));
+                List<PhysXPrim> planks = Bridge(Params(30f, 0f, 0.05f));
+                m_physics.Joints.WindAt = p => new Vector3(0f, 20f, 0f);
+                m_physics.Joints.GustLevel = gustLevel;
+                RunFor(m_physics, 6000);
+                PhysXPrim middle = planks[Planks / 2];
+                return Mean(() => middle.Velocity.LengthSquared(), 3000);
+            }
+
+            float calm = Shake(null);
+            float gusty = Shake(() => 100f);
+            Assert.Greater(gusty, calm * 1.5f, "gusts make the bridge move more than a steady wind");
+        }
+
+        [Test]
+        public void GustsDoNotBreakABridge()
+        {
+            m_physics.Dispose();
+            m_physics = MakeScene(c => c.Set("JointWindScale", 10f));
+            List<PhysXPrim> planks = Bridge(Params(30f, 0f, 0.05f));
+            PhysXJoint broke = null;
+            m_physics.Joints.OnBroken = j => broke = j;
+            RunFor(m_physics, 4000);
+            var rest = planks.ConvertAll(p => p.Position);
+
+            m_physics.Joints.GustLevel = () => 100f;
+            for (int s = 0; s < 60; s++)
+            {
+                // a gust 1 s on, 4 s off, as GustyWind blows at level 100 with strength 5 (steady 4 m/s, gusts 3x).
+                // Normal GustyWind (strength 1) is 0.8 m/s with gusts to 2.4. Far stronger winds (60 m/s at Bridge
+                // wind 10) blow the bridge apart with or without gusts: the wind push has no ceiling.
+                m_physics.Joints.WindAt = s % 5 == 0 ? (p => new Vector3(0f, 12f, 0f)) : (p => new Vector3(0f, 4f, 0f));
+                RunFor(m_physics, 1000);
+            }
+
+            Assert.IsNull(broke, "no joint breaks");
+            Assert.AreEqual(Planks + 1, m_physics.Joints.Count);
+            for (int i = 0; i < planks.Count; i++)
+                Assert.Less((planks[i].Position - rest[i]).Length(), 3f, "plank " + i + " stays near its spot");
+        }
+
         /// <summary>A plank's mean height over a while: a hanging bridge bobs a couple of centimetres.</summary>
         private float MeanZ(PhysXPrim prim, int milliseconds)
         {
