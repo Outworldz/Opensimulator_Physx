@@ -78,6 +78,13 @@ All settings are optional. Put them in a `[PhysX]` section:
     WaveHeight = 1.0
     ; 0 = long slow ocean swell .. 1 = short choppy sea.
     WaveStyle = 0.2
+    ; Crest shape. 0 = round sine waves; 0.95 = sharp peaked crests over wide flat
+    ; troughs (for surfing); values above 0.95 are taken as 0.95. Negative = from
+    ; WaveStyle (0.15 for a swell up to 0.7 for chop), the sea as it always was.
+    WaveSteepness = -1
+    ; Number of waves added together, 1..5. 4 is the sea as it always was; 5 adds
+    ; a short cross chop; fewer give a more regular sea.
+    WaveCount = 4
     ; Compass direction the waves travel to, degrees (0 = north, 90 = east).
     WaveDirection = 90
     ; Use the region environment's water ripple direction instead of WaveDirection,
@@ -137,12 +144,37 @@ port) changes the sea with no restart. One struct of parameters:
   password in the ini turns the method off)
 - `height`: metres, 0..10 (0 = flat sea, also turns waves on from flat)
 - `style`: 0 = swell .. 1 = choppy
+- `steepness`: optional; 0 = round sine waves .. 0.95 = sharp peaked crests,
+  negative or `auto` = from style (the original sea). Left out = unchanged.
+- `count`: optional; number of waves 1..5 (4 = the original sea). Left out = unchanged.
 - `region_uuid`: optional; left out, every PhysX region in that OpenSim process changes
 
 It replies `{success, regions, message}`. The change is live only: a restart goes
 back to the ini. Viewers in the region get a generic message `PhysXWaves` with
 `[height, style, direction]` so a patched viewer can redraw at once; arrivals get
-the same numbers from SimulatorFeatures `OpenSimExtras.PhysXWaves`.
+the same numbers from SimulatorFeatures `OpenSimExtras.PhysXWaves`. When the
+steepness or count is not the original sea's, the message gets two more strings,
+`[..., steepness, count]` (steepness -1 = from style), and SimulatorFeatures gets
+`Steepness` and `Count`. A viewer that does not read them draws the original sea,
+so its water no longer matches the physics exactly.
+
+### How the waves are made
+
+The sea is a sum of `WaveCount` Gerstner (trochoidal) waves. Each has its own
+direction (spread round `WaveDirection`), length (the longest is 120 m for a
+swell down to 12 m for chop, the others 0.61, 0.37, 0.23 and 0.14 of that),
+phase, and deep-water speed `sqrt(g L / 2 pi)`. Each surface point moves in a
+circle: up and down, and also forward and back toward the crests. Steepness is
+the sum of `Q k A` over the waves, shared equally; at 0 the points only move up
+and down (a sine sea), and as it nears 1 they bunch up under the crests, which
+turn into peaks. It stops at 0.95, because at 1 the crests are true cusps and
+above 1 they loop over.
+
+Because points move sideways, the height "at x,y" belongs to a point that
+started somewhere else. The engine finds that point with Newton steps (two or
+three, at most four under the sharpest crests, to within 1 mm), then takes its
+height and the exact surface normal there. Buoyancy, hover, boats, wakes,
+avatars and `llWater` (with `ScriptWaterWaves`) all use these same two answers.
 
 ## Speed
 

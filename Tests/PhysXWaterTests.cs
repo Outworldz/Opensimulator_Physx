@@ -415,6 +415,80 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
         }
 
         [Test]
+        public void RpcSetsSteepnessAndCountAndKeepsThemWhenLeftOut()
+        {
+            m_physics = MakeScene(true);
+            PhysXScene[] scenes = { m_physics };
+            Assert.IsTrue(PhysXWaves.IsAuto(m_physics.WaveSteepness), "the original sea by default");
+            Assert.AreEqual(PhysXWaves.DefaultCount, m_physics.WaveCount);
+            Assert.IsFalse(m_physics.WaveFeatures().ContainsKey("Steepness"), "the original sea sends only height, style, direction");
+
+            Hashtable args = new Hashtable { { "password", "secret" }, { "height", "3" }, { "style", "0.3" },
+                { "steepness", "0.9" }, { "count", 5 } };
+            Assert.AreEqual(1, PhysXWavesRpc.Apply(args, scenes, out string message), message);
+            Assert.AreEqual(0.9f, m_physics.WaveSteepness, 1e-6f);
+            Assert.AreEqual(5, m_physics.WaveCount);
+            Assert.AreEqual(0.9, m_physics.WaveFeatures()["Steepness"].AsReal(), 1e-6, "arriving viewers get the steepness");
+            Assert.AreEqual(5, m_physics.WaveFeatures()["Count"].AsInteger());
+
+            // An older caller (DreamGrid before steepness) sends height and style only: the shape stays.
+            Hashtable old = new Hashtable { { "password", "secret" }, { "height", "2" }, { "style", "0.5" } };
+            Assert.AreEqual(1, PhysXWavesRpc.Apply(old, scenes, out message), message);
+            Assert.AreEqual(2f, m_physics.WaveHeight);
+            Assert.AreEqual(0.9f, m_physics.WaveSteepness, 1e-6f);
+            Assert.AreEqual(5, m_physics.WaveCount);
+
+            args["steepness"] = "auto";
+            args["count"] = "4";
+            Assert.AreEqual(1, PhysXWavesRpc.Apply(args, scenes, out message), message);
+            Assert.IsTrue(PhysXWaves.IsAuto(m_physics.WaveSteepness));
+            Assert.IsFalse(m_physics.WaveFeatures().ContainsKey("Steepness"));
+
+            args["steepness"] = 3.0;
+            Assert.AreEqual(1, PhysXWavesRpc.Apply(args, scenes, out message), message);
+            Assert.AreEqual(PhysXWaves.MaxSteepness, m_physics.WaveSteepness, 1e-6f, "clamped short of looping crests");
+
+            args["steepness"] = "sharp";
+            Assert.AreEqual(0, PhysXWavesRpc.Apply(args, scenes, out message));
+            Assert.AreEqual("steepness must be a number 0..0.95, or auto", message);
+            args["steepness"] = "0.5";
+            args["count"] = "2.5";
+            Assert.AreEqual(0, PhysXWavesRpc.Apply(args, scenes, out message));
+            Assert.AreEqual("count must be a whole number 1..5", message);
+        }
+
+        [Test]
+        public void SteepWavesShapeTheSurfaceThingsFloatOn()
+        {
+            // Buoyancy, hover, boats and avatars all read WaterHeightAt / WaterNormalAt, so the peaked sea
+            // must show there: one wave, sampled for 2.5 km, spends half its length above mean water as a
+            // sine but only about a fifth as a steep Gerstner wave (narrow crests, wide troughs).
+            m_physics = MakeScene(true);
+            m_physics.SetWaves(2f, 0.2f, 0f, 1);
+            float sine = ShareAboveMeanWater();
+            m_physics.SetWaves(2f, 0.2f, 0.95f, 1);
+            float peaked = ShareAboveMeanWater();
+            Assert.AreEqual(0.5f, sine, 0.03f);
+            Assert.AreEqual(0.2f, peaked, 0.05f);
+            for (float x = 0; x < 256; x += 3.1f)
+            {
+                Vector3 n = m_physics.WaterNormalAt(x, 100f);
+                Assert.IsTrue(n.Z > 0f && !float.IsNaN(n.X) && !float.IsNaN(n.Y), "normal is finite and up");
+            }
+        }
+
+        private float ShareAboveMeanWater()
+        {
+            int above = 0, all = 0;
+            for (float x = 0; x < 2560f; x += 0.25f, all++)
+            {
+                if (m_physics.WaterHeightAt(x, 100f) > Water)
+                    above++;
+            }
+            return (float)above / all;
+        }
+
+        [Test]
         public void RpcRegionUuidPicksOneRegion()
         {
             m_physics = MakeScene(true);
