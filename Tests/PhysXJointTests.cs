@@ -346,6 +346,25 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
         }
 
         [Test]
+        public void InfiniteWindIsIgnored()
+        {
+            // A wind module gone wrong (a script's huge strength) must not put NaN into PhysX.
+            m_physics.Dispose();
+            m_physics = MakeScene(c => c.Set("JointWindScale", 10f));
+            List<PhysXPrim> planks = Bridge(Params(30f, 0f, 0.05f));
+            RunFor(m_physics, 2000);
+            m_physics.Joints.WindAt = p => new Vector3(0f, float.PositiveInfinity, 0f);
+            m_physics.Joints.GustLevel = () => 100f;
+            RunFor(m_physics, 2000);
+            foreach (PhysXPrim plank in planks)
+            {
+                Vector3 pos = plank.Position;
+                Assert.IsTrue(float.IsFinite(pos.X) && float.IsFinite(pos.Y) && float.IsFinite(pos.Z), plank.Name + " position is finite");
+                Assert.Greater(pos.Z, Ground + 1f, plank.Name + " still hangs on the bridge");
+            }
+        }
+
+        [Test]
         public void GustsDoNotBreakABridge()
         {
             m_physics.Dispose();

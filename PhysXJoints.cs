@@ -497,6 +497,9 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 wind = WindAt(root.WorldPosition);
                 m_windAt[root] = wind;
             }
+            // A wind module gone wrong must not put NaN into PhysX: skip the push.
+            if (!float.IsFinite(wind.X) || !float.IsFinite(wind.Y) || !float.IsFinite(wind.Z))
+                return;
             if (m_gustLevel > 0f)
                 wind *= 1f + TurbulenceShare * (m_gustLevel / 100f) * Turbulence(now, root.WorldPosition);
 
