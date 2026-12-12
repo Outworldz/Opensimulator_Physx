@@ -4,8 +4,10 @@
 set -e
 here=$(cd "$(dirname "$0")" && pwd)
 cd "$here"
+# OutDir points the whole build at obj/testout: with only CopyBuildOutputToOutputDirectory=false the .pdb
+# still went to bin and MSBuild's incremental clean DELETED bin's PhysX DLL (2026-12-11, PhysX regions dead).
 dotnet build OpenSim.Region.PhysicsModule.PhysX.csproj -c Release -p:BuildProjectReferences=false \
-    -p:CopyBuildOutputToOutputDirectory=false -v q -nologo | grep -E " error |Build succeeded"
+    -p:OutDir="$here/obj/testout/" -v q -nologo | grep -E " error |Build succeeded"
 dll="$(cd obj/Release && pwd -W)/OpenSim.Region.PhysicsModule.PhysX.dll"
 cd Test_OpenSim_Physics
 dotnet build -c Release -p:PhysXDll="$dll" -v q -nologo | grep -E " error |Build succeeded"
