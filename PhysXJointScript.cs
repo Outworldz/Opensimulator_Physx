@@ -31,6 +31,7 @@ using System.Reflection;
 using log4net;
 using OpenMetaverse;
 using OpenMetaverse.StructuredData;
+using OpenSim.Framework;
 using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Region.Framework.Scenes;
 
@@ -471,6 +472,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 }
             }
 
+            // A prim that never stored custom data has no DynAttrs at all.
+            part.DynAttrs ??= new DAMap();
             OSDMap store = part.DynAttrs.GetStore(Namespace, StoreName) ?? new OSDMap();
             store[key] = entry;
             part.DynAttrs.SetStore(Namespace, StoreName, store);
@@ -485,7 +488,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 return;
             m_saved.Remove(jointId);
             SceneObjectPart part = m_scene.GetSceneObjectPart(saved.part);
-            OSDMap store = part?.DynAttrs.GetStore(Namespace, StoreName);
+            OSDMap store = part?.DynAttrs?.GetStore(Namespace, StoreName);
             if (store == null)
                 return;
             store.Remove(saved.key);
@@ -511,7 +514,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             {
                 foreach (SceneObjectPart part in group.Parts)
                 {
-                    if (!part.DynAttrs.TryGetStore(Namespace, StoreName, out OSDMap store))
+                    if (part.DynAttrs == null || !part.DynAttrs.TryGetStore(Namespace, StoreName, out OSDMap store))
                         continue;
                     if (group.IsAttachment)
                         continue;
