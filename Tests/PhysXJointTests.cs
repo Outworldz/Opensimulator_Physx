@@ -27,6 +27,8 @@
 
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
+using System.IO;
 using System.Threading;
 using Nini.Config;
 using NUnit.Framework;
@@ -608,6 +610,73 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             RunFor(m_physics, 2500);
             Assert.Greater(broke, 0, "joints snap");
             Assert.Greater(MostMoved(bricks, start), 0.5f, "bricks fly out of the wall");
+        }
+
+        /// <summary>
+        /// G5 rubble bench: BENCH_WALLS walls (4) of 16 x 10 welded bricks (160 each, under MaxWeld), each hit by a
+        /// 320 kg block at 25 m/s, simulated for BENCH_SECONDS (8) at the region frame time. Writes one CSV line to
+        /// BENCH_OUT: tag (BENCH_TAG, plus GPU or CPU), bricks, ms of physics work per simulated second, worst frame
+        /// ms, slow frames, joints broken. Run it with and without PHYSX_TEST_GPU=1 to compare.
+        /// </summary>
+        [Test, Explicit("benchmark: CPU vs GPU on a welded wall hit hard")]
+        public void WeldedRubbleBench()
+        {
+            int walls = int.TryParse(Environment.GetEnvironmentVariable("BENCH_WALLS"), out int w) ? w : 4;
+            int seconds = int.TryParse(Environment.GetEnvironmentVariable("BENCH_SECONDS"), out int s) ? s : 8;
+            const int cols = 16, rows = 10;
+            const float frameTime = 0.0909f;
+            uint id = 20000;
+            int broke = 0;
+            m_physics.Joints.OnBroken = j => broke++;
+
+            var balls = new List<PhysXPrim>();
+            for (int k = 0; k < walls; k++)
+            {
+                float y = 40f + k * 12f;
+                var bricks = new List<PhysXPrim>();
+                for (int r = 0; r < rows; r++)
+                    for (int c = 0; c < cols; c++)
+                        bricks.Add(Box("rubble/" + k + "/" + r + "/" + c,
+                            new Vector3(WallX + c * (BrickSize.X + BrickGap), y,
+                                Ground + BrickSize.Z * 0.5f + BrickGap + r * (BrickSize.Z + BrickGap)),
+                            BrickSize, Quaternion.Identity, true, id++));
+                Assert.Greater(m_physics.Joints.Weld(bricks, WeldParams(20000f), true).Count, 0, "the wall is welded");
+                float midX = WallX + (cols - 1) * 0.5f * (BrickSize.X + BrickGap);
+                PhysXPrim ball = Box("rubble/ball/" + k, new Vector3(midX, y - 1.5f, Ground + rows * 0.5f * (BrickSize.Z + BrickGap)),
+                    new Vector3(0.4f, 0.4f, 0.4f), Quaternion.Identity, true, id++);
+                ball.Density = 5000f;
+                balls.Add(ball);
+            }
+            RunFor(m_physics, 200);
+            foreach (PhysXPrim ball in balls)
+                ball.Velocity = new Vector3(0f, 25f, 0f);
+
+            double workMs = 0, maxMs = 0, simSeconds = 0;
+            int slow = 0;
+            var wall = Stopwatch.StartNew();
+            var frame = new Stopwatch();
+            while (wall.Elapsed.TotalSeconds < seconds)
+            {
+                frame.Restart();
+                simSeconds += m_physics.Simulate(frameTime) * frameTime;
+                frame.Stop();
+                double ms = frame.Elapsed.TotalMilliseconds;
+                workMs += ms;
+                maxMs = Math.Max(maxMs, ms);
+                if (ms > frameTime * 1000) slow++;
+                int rest = (int)(frameTime * 1000 - ms);
+                if (rest > 0) Thread.Sleep(rest);
+            }
+
+            string line = string.Format(System.Globalization.CultureInfo.InvariantCulture, "{0}-{1},{2},{3:F1},{4:F1},{5},{6}",
+                Environment.GetEnvironmentVariable("BENCH_TAG") ?? "rubble", PhysXTestGpu.On ? "GPU" : "CPU",
+                walls * cols * rows, workMs / Math.Max(simSeconds, 0.001), maxMs, slow, broke);
+            TestContext.Progress.WriteLine("tag,bricks,ms_per_sim_s,max_frame_ms,slow_frames,joints_broken");
+            TestContext.Progress.WriteLine(line);
+            string outFile = Environment.GetEnvironmentVariable("BENCH_OUT");
+            if (!string.IsNullOrEmpty(outFile))
+                File.AppendAllText(outFile, line + Environment.NewLine);
+            Assert.Greater(broke, 0, "the hits break joints");
         }
 
         [Test]
