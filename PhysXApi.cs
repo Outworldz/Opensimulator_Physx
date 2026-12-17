@@ -26,45 +26,27 @@
  */
 
 using System;
+using System.IO;
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using MagicPhysX;
 using OpenMetaverse;
-using static MagicPhysX.NativeMethods;
 
 namespace OpenSim.Region.PhysicsModule.PhysX
 {
     /// <summary>
-    /// The only class that talks to the native PhysX SDK (through the
-    /// MagicPhysX C binding). One PxFoundation/PxPhysics exists per process
-    /// and is shared by every region; each instance of this class owns one
-    /// PxScene. Keeping all native calls here means a different binding
-    /// (for example a GPU-capable shim) replaces this file only.
+    /// The only class that talks to native PhysX, through DreamPhysX.dll (our own C API
+    /// over PhysX 5.9, source in native/DreamPhysX). Each instance owns one scene; the
+    /// PxFoundation/PxPhysics inside the DLL are shared by every region in the process.
+    /// A scene may run on an NVIDIA GPU ([PhysX] UseGpu); without one it runs on the CPU.
     /// </summary>
     internal unsafe sealed class PhysXApi : IDisposable
     {
-        private static readonly object s_sdkLock = new object();
-        private static PxFoundation* s_foundation;
-        private static PxPhysics* s_physics;
-        private static int s_sceneCount;
+        public const string NativeName = "DreamPhysX";
 
-        private PxDefaultCpuDispatcher* m_dispatcher;
-        private PxScene* m_scene;
-        private PxMaterial* m_defaultMaterial;
-
-        private PxHeightField* m_terrainHeightField;
-        private PxRigidStatic* m_terrainActor;
-
-        /// <summary>The terrain's actor, reported as localID 0 in contacts.</summary>
-        public IntPtr TerrainActor { get { return (IntPtr)m_terrainActor; } }
-
-        private PxControllerManager* m_controllerManager;
-        private PxControllerFilters m_controllerFilters;
-        private PxFilterData* m_controllerFilterData;   // native memory: PxControllerFilters keeps the pointer
-
-        // Scene query categories in PxFilterData.word0. Character sweeps and
-        // solid-only queries use SolidMask, so phantoms and volume detects
-        // never block an avatar but can still be found by a ray that asks.
+        // Scene query categories in PxFilterData.word0 (the same numbers as DreamPhysX.h).
+        // Character sweeps and solid-only queries use SolidMask, so phantoms and volume
+        // detects never block an avatar but can still be found by a ray that asks.
         public const uint QuerySolid = 1;
         public const uint QueryPhantom = 2;
         public const uint QueryVolumeDetect = 4;
@@ -74,9 +56,49 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
         public enum ShapeKind { Solid, Phantom, VolumeDetect }
 
+        private IntPtr m_scene;
+        private GCHandle m_self;
+
+        static PhysXApi()
+        {
+            // DreamPhysX.dll ships in runtimes/<rid>/native, which OpenSim.exe's deps.json does not list.
+            NativeLibrary.SetDllImportResolver(typeof(PhysXApi).Assembly, Resolve);
+        }
+
+        private static IntPtr Resolve(string name, Assembly assembly, DllImportSearchPath? path)
+        {
+            if (name != NativeName)
+                return IntPtr.Zero;
+            string file = NativePath();
+            if (File.Exists(file) && NativeLibrary.TryLoad(file, out IntPtr handle))
+                return handle;
+            return IntPtr.Zero;     // fall back to the normal search (e.g. next to the exe)
+        }
+
+        /// <summary>runtimes/win-x64/native/DreamPhysX.dll under the application folder.</summary>
+        public static string NativePath()
+        {
+            string os = RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? "win"
+                : RuntimeInformation.IsOSPlatform(OSPlatform.OSX) ? "osx" : "linux";
+            string ext = os == "win" ? ".dll" : os == "osx" ? ".dylib" : ".so";
+            string prefix = os == "win" ? "" : "lib";
+            string arch = RuntimeInformation.OSArchitecture == Architecture.Arm64 ? "arm64" : "x64";
+            return Path.Combine(AppContext.BaseDirectory, "runtimes", os + "-" + arch, "native", prefix + NativeName + ext);
+        }
+
+        /// <summary>"5.9.1", from the DLL.</summary>
+        public static string PhysXVersion()
+        {
+            uint v = dp_physx_version();
+            return string.Format("{0}.{1}.{2}", v >> 24, (v >> 16) & 0xff, (v >> 8) & 0xff);
+        }
+
+        /// <summary>True if the DLL was built with the PhysX GPU loader.</summary>
+        public static bool DllHasGpu() { return dp_has_gpu_support() != 0; }
+
         #region Contact and trigger reports
 
-        /// <summary>Contact between two actors during the last fetchResults: actor0, actor1, position, normal, penetration.</summary>
+        /// <summary>Contact between two actors during the last step: actor0, actor1, position, normal, penetration.</summary>
         public delegate void ContactReport(IntPtr actor0, IntPtr actor1, Vector3 position, Vector3 normal, float depth);
         /// <summary>A shape entered (true) or left (false) a trigger.</summary>
         public delegate void TriggerReport(IntPtr triggerActor, IntPtr otherActor, bool entered);
@@ -84,63 +106,24 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         public ContactReport OnContactReport;
         public TriggerReport OnTriggerReport;
 
-        private GCHandle m_self;
-        private PxSimulationEventCallback* m_eventCallback;
-
-        private const ushort PairSolveContact = 1;
-        private const ushort PairTouchFound = 4;
-        private const ushort PairTouchPersists = 8;
-        private const ushort PairTouchLost = 16;
-        private const ushort PairContactPoints = 512;
-        // MagicPhysX's PxContactPair declares its shape pointers as two bytes,
-        // so its later fields sit at the wrong offsets. In the real C++ struct
-        // (shapes[2] 0, patches 16, points 24, impulses 32, requiredBufferSize
-        // 40, contactCount 44, patchCount 45, contactStreamSize 46, flags 48)
-        // the PxPairFlags 'events' field is at byte 50; verified live.
-        private const int ContactPairEventsOffset = 50;
-
-        /// <summary>
-        /// Runs on a PhysX thread for every new pair, after the default shader
-        /// has filled pairFlags. A phantom touches only the land, as a physical
-        /// phantom does in ubOde. Contact pairs also ask for touch reports.
-        /// </summary>
-        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-        private static PxFilterFlags FilterShader(FilterShaderCallbackInfo* info)
+        [StructLayout(LayoutKind.Sequential)]
+        private struct DpContact
         {
-            uint categories = info->filterData0.word0 | info->filterData1.word0;
-            if ((categories & QueryPhantom) != 0 && (categories & CategoryTerrain) == 0)
-                return PxFilterFlags.Suppress;
-
-            ushort flags = (ushort)*info->pairFlags;
-            if ((flags & PairSolveContact) != 0)
-                *info->pairFlags = (PxPairFlags)(flags | PairTouchFound | PairTouchPersists | PairTouchLost | PairContactPoints);
-            return 0;
+            public IntPtr Actor0;
+            public IntPtr Actor1;
+            public Vector3 Position;
+            public Vector3 Normal;
+            public float Depth;
         }
 
-        /// <summary>Runs inside fetchResults on the simulation thread.</summary>
+        /// <summary>Runs inside the step (fetchResults) on the simulation thread.</summary>
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-        private static void OnContact(void* userData, PxContactPairHeader* header, PxContactPair* pairs, uint nbPairs)
+        private static void OnContact(IntPtr user, DpContact* c)
         {
             try
             {
-                if (nbPairs == 0 || userData == null)
-                    return;
-                PhysXApi api = (PhysXApi)GCHandle.FromIntPtr((IntPtr)userData).Target;
-                if (api?.OnContactReport == null)
-                    return;
-
-                ushort events = *(ushort*)((byte*)pairs + ContactPairEventsOffset);
-                if ((events & (PairTouchFound | PairTouchPersists)) == 0)
-                    return;             // touch lost: the empty-update cadence reports the end
-
-                IntPtr actor0 = ((IntPtr*)header)[0];
-                IntPtr actor1 = ((IntPtr*)header)[1];
-                PxContactPairPoint point;
-                uint n = PxContactPair_extractContacts(pairs, &point, 1);
-                Vector3 pos = n > 0 ? new Vector3(point.position.x, point.position.y, point.position.z) : Vector3.Zero;
-                Vector3 normal = n > 0 ? new Vector3(point.normal.x, point.normal.y, point.normal.z) : Vector3.UnitZ;
-                float depth = n > 0 ? -point.separation : 0f;
-                api.OnContactReport(actor0, actor1, pos, normal, depth);
+                PhysXApi api = (PhysXApi)GCHandle.FromIntPtr(user).Target;
+                api?.OnContactReport?.Invoke(c->Actor0, c->Actor1, c->Position, c->Normal, c->Depth);
             }
             catch
             {
@@ -149,23 +132,12 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         }
 
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-        private static void OnTrigger(void* userData, PxTriggerPair* pairs, uint count)
+        private static void OnTrigger(IntPtr user, IntPtr trigger, IntPtr other, int entered)
         {
             try
             {
-                if (userData == null)
-                    return;
-                PhysXApi api = (PhysXApi)GCHandle.FromIntPtr((IntPtr)userData).Target;
-                if (api?.OnTriggerReport == null)
-                    return;
-                for (uint i = 0; i < count; i++)
-                {
-                    PxTriggerPair* p = pairs + i;
-                    bool entered = ((int)p->status & PairTouchFound) != 0;
-                    bool left = ((int)p->status & PairTouchLost) != 0;
-                    if (entered || left)
-                        api.OnTriggerReport((IntPtr)p->triggerActor, (IntPtr)p->otherActor, entered);
-                }
+                PhysXApi api = (PhysXApi)GCHandle.FromIntPtr(user).Target;
+                api?.OnTriggerReport?.Invoke(trigger, other, entered != 0);
             }
             catch
             {
@@ -174,51 +146,25 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
         #endregion
 
-        // PhysX height fields are Y-up in local space: local X = row, local Y =
-        // height, local Z = column. This +90 degree rotation about X maps local
-        // Y to world +Z and local Z to world -Y, so with the actor placed at
-        // y = sizeY - 1 the mapping is world x = row, world y = (sizeY-1) - column.
-        private static readonly PxQuat s_heightFieldRotation = PxQuat_new_3(0.70710678f, 0f, 0f, 0.70710678f);
+        public bool IsValid { get { return m_scene != IntPtr.Zero; } }
 
-        public bool IsValid { get { return m_scene != null; } }
+        /// <summary>True when this scene really runs on the GPU.</summary>
+        public bool UsesGpu { get { return m_scene != IntPtr.Zero && dp_scene_gpu(m_scene) != 0; } }
 
-        public PhysXApi(Vector3 gravity, uint workerThreads)
+        /// <summary>The GPU's name, or "" on the CPU.</summary>
+        public string GpuName
         {
-            lock (s_sdkLock)
-            {
-                if (s_sceneCount == 0)
-                {
-                    s_foundation = physx_create_foundation();
-                    s_physics = physx_create_physics(s_foundation);
-                    phys_PxInitExtensions(s_physics, null);
-                }
-                s_sceneCount++;
-            }
-
-            PxSceneDesc desc = PxSceneDesc_new(PxPhysics_getTolerancesScale(s_physics));
-            desc.gravity = PxVec3_new_3(gravity.X, gravity.Y, gravity.Z);
-            m_dispatcher = phys_PxDefaultCpuDispatcherCreate(workerThreads, null,
-                PxDefaultCpuDispatcherWaitForWorkMode.WaitForWork, 0);
-            desc.cpuDispatcher = (PxCpuDispatcher*)m_dispatcher;
-            // PhysX's default shader runs first; ours only adds touch reports to contact pairs.
-            enable_custom_filter_shader(&desc, &FilterShader, 1);
-            m_scene = PxPhysics_createScene_mut(s_physics, &desc);
-
-            if (m_scene != null)
-            {
-                m_self = GCHandle.Alloc(this);
-                SimulationEventCallbackInfo events = default;
-                events.collision_callback = &OnContact;
-                events.collision_user_data = (void*)GCHandle.ToIntPtr(m_self);
-                events.trigger_callback = &OnTrigger;
-                events.trigger_user_data = (void*)GCHandle.ToIntPtr(m_self);
-                m_eventCallback = create_simulation_event_callbacks(&events);
-                PxScene_setSimulationEventCallback_mut(m_scene, m_eventCallback);
-            }
-
-            // static friction, dynamic friction, restitution
-            m_defaultMaterial = PxPhysics_createMaterial_mut(s_physics, 0.5f, 0.5f, 0.1f);
+            get { return m_scene == IntPtr.Zero ? "" : Marshal.PtrToStringAnsi(dp_scene_gpu_name(m_scene)) ?? ""; }
         }
+
+        public PhysXApi(Vector3 gravity, uint workerThreads, bool useGpu = false)
+        {
+            m_self = GCHandle.Alloc(this);
+            m_scene = dp_scene_create(gravity, workerThreads, useGpu ? 1 : 0, &OnContact, &OnTrigger, GCHandle.ToIntPtr(m_self));
+        }
+
+        /// <summary>The terrain's actor, reported as localID 0 in contacts.</summary>
+        public IntPtr TerrainActor { get { return dp_terrain_actor(m_scene); } }
 
         /// <summary>
         /// Replace the terrain with a height field built from an OpenSim
@@ -226,441 +172,194 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         /// </summary>
         public float SetTerrain(float[] heightMap, int sizeX, int sizeY)
         {
-            RemoveTerrain();
+            fixed (float* h = heightMap)
+                return dp_terrain_set(m_scene, h, sizeX, sizeY);
+        }
 
-            // S16 samples: pick the coarsest scale that still fits the tallest
-            // point, 1 cm for ordinary terrain and never worse than needed for
-            // the -100..4000 m range OpenSim allows.
-            float maxAbs = 1f;
-            for (int i = 0; i < heightMap.Length; i++)
-            {
-                float a = Math.Abs(heightMap[i]);
-                if (a > maxAbs)
-                    maxAbs = a;
-            }
-            float heightScale = Math.Max(0.01f, maxAbs / 32000f);
-            float invScale = 1f / heightScale;
-
-            PxHeightFieldSample[] samples = new PxHeightFieldSample[sizeX * sizeY];
-            for (int r = 0; r < sizeX; r++)
-            {
-                for (int c = 0; c < sizeY; c++)
-                {
-                    int y = sizeY - 1 - c;
-                    samples[r * sizeY + c].height = (short)Math.Round(heightMap[y * sizeX + r] * invScale);
-                }
-            }
-
-            fixed (PxHeightFieldSample* sp = samples)
-            {
-                PxHeightFieldDesc hfDesc = PxHeightFieldDesc_new();
-                hfDesc.nbRows = (uint)sizeX;
-                hfDesc.nbColumns = (uint)sizeY;
-                hfDesc.format = PxHeightFieldFormat.S16Tm;
-                hfDesc.samples.stride = (uint)sizeof(PxHeightFieldSample);
-                hfDesc.samples.data = sp;
-                m_terrainHeightField = phys_PxCreateHeightField(&hfDesc, PxPhysics_getPhysicsInsertionCallback_mut(s_physics));
-            }
-            if (m_terrainHeightField == null)
-                return 0f;
-
-            PxHeightFieldGeometry geom = PxHeightFieldGeometry_new(m_terrainHeightField, (PxMeshGeometryFlags)0, heightScale, 1f, 1f);
-            PxVec3 pos = PxVec3_new_3(0f, sizeY - 1, 0f);
-            PxQuat rot = s_heightFieldRotation;
-            PxTransform pose = PxTransform_new_5(&pos, &rot);
-            m_terrainActor = PxPhysics_createRigidStatic_mut(s_physics, &pose);
-            PxShape* terrainShape = PxRigidActorExt_createExclusiveShape_1((PxRigidActor*)m_terrainActor, (PxGeometry*)&geom, m_defaultMaterial,
-                PxShapeFlags.SimulationShape | PxShapeFlags.SceneQueryShape);
-            if (terrainShape != null)
-            {
-                SetShapeKind((IntPtr)terrainShape, ShapeKind.Solid);
-                PxFilterData sim = PxFilterData_new_2(CategoryTerrain, 0, 0, 0);
-                PxShape_setSimulationFilterData_mut(terrainShape, &sim);
-            }
-            PxScene_addActor_mut(m_scene, (PxActor*)m_terrainActor, null);
-
-            return heightScale;
+        public void RemoveTerrain()
+        {
+            if (m_scene != IntPtr.Zero)
+                dp_terrain_remove(m_scene);
         }
 
         #region Shapes
 
-        private IntPtr CreateShape(PxGeometry* geometry)
-        {
-            PxShape* shape = PxPhysics_createShape_mut(s_physics, geometry, m_defaultMaterial, true,
-                PxShapeFlags.SimulationShape | PxShapeFlags.SceneQueryShape);
-            return (IntPtr)shape;
-        }
+        public IntPtr CreateBoxShape(Vector3 size) { return dp_shape_box(m_scene, size * 0.5f); }
 
-        public IntPtr CreateBoxShape(Vector3 size)
-        {
-            PxBoxGeometry geom = PxBoxGeometry_new(size.X * 0.5f, size.Y * 0.5f, size.Z * 0.5f);
-            return CreateShape((PxGeometry*)&geom);
-        }
-
-        public IntPtr CreateSphereShape(float radius)
-        {
-            PxSphereGeometry geom = PxSphereGeometry_new(radius);
-            return CreateShape((PxGeometry*)&geom);
-        }
+        public IntPtr CreateSphereShape(float radius) { return dp_shape_sphere(m_scene, radius); }
 
         /// <summary>
-        /// Cook a triangle mesh from a mesher's pinned float vertices and int
-        /// indices (strides in bytes) and wrap it in a shape. The mesh data is
-        /// copied by PhysX; the caller may release the source afterwards.
-        /// Returns IntPtr.Zero if cooking fails.
+        /// Cook a triangle mesh from pinned float vertices and int indices (strides in
+        /// bytes) and wrap it in a shape. PhysX copies the data. IntPtr.Zero if cooking fails.
         /// </summary>
         public IntPtr CreateTriangleMeshShape(IntPtr vertices, int vertexStride, int vertexCount,
             IntPtr indices, int triStride, int indexCount, out int triangleCount)
         {
-            triangleCount = 0;
-            PxTriangleMeshDesc desc = PxTriangleMeshDesc_new();
-            desc.points.data = (void*)vertices;
-            desc.points.stride = (uint)vertexStride;
-            desc.points.count = (uint)vertexCount;
-            desc.triangles.data = (void*)indices;
-            desc.triangles.stride = (uint)triStride;
-            desc.triangles.count = (uint)(indexCount / 3);
-            if (!PxTriangleMeshDesc_isValid(&desc))
-                return IntPtr.Zero;
-
-            PxCookingParams cookParams = PxCookingParams_new(PxPhysics_getTolerancesScale(s_physics));
-            PxTriangleMeshCookingResult result;
-            PxTriangleMesh* mesh = phys_PxCreateTriangleMesh(&cookParams, &desc,
-                PxPhysics_getPhysicsInsertionCallback_mut(s_physics), &result);
-            if (mesh == null)
-                return IntPtr.Zero;
-
-            triangleCount = (int)PxTriangleMesh_getNbTriangles(mesh);
-            PxMeshScale scale = PxMeshScale_new();
-            // Double-sided, as Bullet and ODE triangle meshes are. One-sided, an avatar collided only with the
-            // front of a triangle, and fell through a mesh ground whose faces were exported pointing down
-            // (fly_island1_ground_0, Outworldz Welcome). 2 = PxMeshGeometryFlag::eDOUBLE_SIDED.
-            PxTriangleMeshGeometry geom = PxTriangleMeshGeometry_new(mesh, &scale, (PxMeshGeometryFlags)2);
-            IntPtr shape = CreateShape((PxGeometry*)&geom);
-            // The shape holds its own reference to the mesh.
-            PxTriangleMesh_release_mut(mesh);
+            int n;
+            IntPtr shape = dp_shape_trimesh(m_scene, vertices, vertexStride, vertexCount, indices, triStride, indexCount, &n);
+            triangleCount = n;
             return shape;
         }
 
-        /// <summary>
-        /// Cook a convex hull from pinned float vertices (stride in bytes) and
-        /// wrap it in a shape. Returns IntPtr.Zero if cooking fails.
-        /// </summary>
+        /// <summary>Cook a convex hull from pinned float vertices (stride in bytes). IntPtr.Zero if cooking fails.</summary>
         public IntPtr CreateConvexShape(IntPtr vertices, int vertexStride, int vertexCount, out int hullVertexCount)
         {
-            hullVertexCount = 0;
-            PxConvexMeshDesc desc = PxConvexMeshDesc_new();
-            desc.points.data = (void*)vertices;
-            desc.points.stride = (uint)vertexStride;
-            desc.points.count = (uint)vertexCount;
-            desc.flags = PxConvexFlags.ComputeConvex;
-
-            PxCookingParams cookParams = PxCookingParams_new(PxPhysics_getTolerancesScale(s_physics));
-            PxConvexMeshCookingResult result;
-            PxConvexMesh* mesh = phys_PxCreateConvexMesh(&cookParams, &desc,
-                PxPhysics_getPhysicsInsertionCallback_mut(s_physics), &result);
-            if (mesh == null)
-                return IntPtr.Zero;
-
-            hullVertexCount = (int)PxConvexMesh_getNbVertices(mesh);
-            PxMeshScale scale = PxMeshScale_new();
-            PxConvexMeshGeometry geom = PxConvexMeshGeometry_new(mesh, &scale, (PxConvexMeshGeometryFlags)0);
-            IntPtr shape = CreateShape((PxGeometry*)&geom);
-            PxConvexMesh_release_mut(mesh);
+            int n;
+            IntPtr shape = dp_shape_convex(m_scene, vertices, vertexStride, vertexCount, &n);
+            hullVertexCount = n;
             return shape;
         }
 
         /// <summary>
-        /// Make a shape solid, phantom (touches only the land, found only by
-        /// queries that ask for phantoms) or a volume-detect trigger. Works on a
-        /// new shape or one already attached; for an attached one call
+        /// Make a shape solid, phantom (touches only the land, found only by queries
+        /// that ask for phantoms) or a volume-detect trigger. For an attached shape call
         /// ResetFiltering afterwards so its pairs are filtered again.
         /// </summary>
-        public void SetShapeKind(IntPtr shape, ShapeKind kind)
-        {
-            PxShape* s = (PxShape*)shape;
-            uint category;
-            // A shape may not be both a simulation shape and a trigger, so the flag
-            // being turned off goes first.
-            if (kind == ShapeKind.VolumeDetect)
-            {
-                PxShape_setFlag_mut(s, PxShapeFlag.SimulationShape, false);
-                PxShape_setFlag_mut(s, PxShapeFlag.TriggerShape, true);
-                category = QueryVolumeDetect;
-            }
-            else
-            {
-                PxShape_setFlag_mut(s, PxShapeFlag.TriggerShape, false);
-                PxShape_setFlag_mut(s, PxShapeFlag.SimulationShape, true);
-                category = kind == ShapeKind.Phantom
-                    ? QueryPhantom          // the filter shader keeps it off everything but land
-                    : QuerySolid;
-            }
-            PxFilterData fd = PxFilterData_new_2(category, 0, 0, 0);
-            PxShape_setQueryFilterData_mut(s, &fd);
-            PxShape_setSimulationFilterData_mut(s, &fd);
-        }
-
-        // PhysX capsules lie along local X; this turns X into world Z.
-        private static readonly PxQuat s_capsuleUpright = PxQuat_new_3(0f, -0.70710678f, 0f, 0.70710678f);
+        public void SetShapeKind(IntPtr shape, ShapeKind kind) { dp_shape_set_kind(shape, (int)kind); }
 
         /// <summary>
-        /// Actors whose shapes overlap a Z-up capsule (radius, half height of
-        /// the cylinder part) centred at center, limited to shapes whose query
-        /// category is in categoryMask. Returns the number written to hits.
+        /// Actors whose shapes overlap a Z-up capsule (radius, half height of the cylinder
+        /// part) centred at center, limited to shapes whose query category is in categoryMask.
         /// </summary>
         public int OverlapCapsule(Vector3 center, float radius, float halfHeight, uint categoryMask, IntPtr[] hits)
         {
-            PxCapsuleGeometry geom = PxCapsuleGeometry_new(radius, halfHeight);
-            PxVec3 p = PxVec3_new_3(center.X, center.Y, center.Z);
-            PxQuat q = s_capsuleUpright;
-            PxTransform pose = PxTransform_new_5(&p, &q);
-
-            PxQueryFilterData filter = PxQueryFilterData_new();
-            filter.data = PxFilterData_new_2(categoryMask, 0, 0, 0);
-            filter.flags = PxQueryFlags.Static | PxQueryFlags.Dynamic;
-
-            int max = Math.Min(hits.Length, 32);
-            PxOverlapHit* buffer = stackalloc PxOverlapHit[32];
-            int count = PxSceneQueryExt_overlapMultiple(m_scene, (PxGeometry*)&geom, &pose, buffer, (uint)max, &filter, null);
-            if (count < 0)
-                count = max;            // buffer overflow: the first max hits are valid
-            for (int i = 0; i < count; i++)
-                hits[i] = (IntPtr)buffer[i].actor;
-            return count;
+            fixed (IntPtr* h = hits)
+                return dp_overlap_capsule(m_scene, center, radius, halfHeight, categoryMask, h, hits.Length);
         }
 
-        // Materials are shared PhysX objects; one per friction/restitution pair.
-        private readonly System.Collections.Generic.Dictionary<(float, float), IntPtr> m_materials =
-            new System.Collections.Generic.Dictionary<(float, float), IntPtr>();
-
-        private IntPtr GetMaterial(float friction, float restitution)
-        {
-            var key = (friction, restitution);
-            if (!m_materials.TryGetValue(key, out IntPtr material))
-            {
-                material = (IntPtr)PxPhysics_createMaterial_mut(s_physics, friction, friction, restitution);
-                // ubOde combines friction as sqrt(mu1 * mu2), so a frictionless
-                // side always wins; PhysX averages unless told otherwise.
-                if (friction == 0f)
-                    PxMaterial_setFrictionCombineMode_mut((PxMaterial*)material, PxCombineMode.Min);
-                m_materials[key] = material;
-            }
-            return material;
-        }
-
+        /// <summary>Materials are shared, one per friction/restitution pair (inside the DLL).</summary>
         public void SetShapeMaterial(IntPtr shape, float friction, float restitution)
         {
-            PxMaterial* material = (PxMaterial*)GetMaterial(friction, restitution);
-            PxShape_setMaterials_mut((PxShape*)shape, &material, 1);
+            dp_shape_set_material(m_scene, shape, friction, restitution);
         }
 
         /// <summary>Lock rotation about the axes given in OpenSim's RotationAxisLocks bits (0x02 X, 0x04 Y, 0x08 Z).</summary>
-        public void SetAngularLocks(IntPtr body, byte locks)
-        {
-            PxRigidDynamic* b = (PxRigidDynamic*)body;
-            PxRigidDynamic_setRigidDynamicLockFlag_mut(b, PxRigidDynamicLockFlag.LockAngularX, (locks & 0x02) != 0);
-            PxRigidDynamic_setRigidDynamicLockFlag_mut(b, PxRigidDynamicLockFlag.LockAngularY, (locks & 0x04) != 0);
-            PxRigidDynamic_setRigidDynamicLockFlag_mut(b, PxRigidDynamicLockFlag.LockAngularZ, (locks & 0x08) != 0);
-        }
+        public void SetAngularLocks(IntPtr body, byte locks) { dp_body_set_angular_locks(body, locks); }
 
         public void ReleaseShape(IntPtr shape)
         {
             if (shape != IntPtr.Zero)
-                PxShape_release_mut((PxShape*)shape);
+                dp_shape_release(shape);
         }
 
         #endregion
 
         #region Rigid actors
 
-        private static PxTransform ToTransform(Vector3 position, Quaternion rotation)
-        {
-            PxVec3 p = PxVec3_new_3(position.X, position.Y, position.Z);
-            PxQuat q = PxQuat_new_3(rotation.X, rotation.Y, rotation.Z, rotation.W);
-            return PxTransform_new_5(&p, &q);
-        }
-
-        /// <summary>Create a static actor with one shape and add it to the scene.</summary>
         public IntPtr CreateStaticActor(Vector3 position, Quaternion rotation, IntPtr shape)
         {
-            PxTransform pose = ToTransform(position, rotation);
-            PxRigidStatic* actor = PxPhysics_createRigidStatic_mut(s_physics, &pose);
-            if (actor == null)
-                return IntPtr.Zero;
-            AttachShape((IntPtr)actor, shape, Vector3.Zero, Quaternion.Identity);
-            PxScene_addActor_mut(m_scene, (PxActor*)actor, null);
-            return (IntPtr)actor;
+            return dp_actor_static(m_scene, position, rotation, shape);
         }
 
-        /// <summary>
-        /// Create a dynamic body with one shape (convex, box or sphere; PhysX
-        /// forbids triangle meshes on dynamics), set its mass and add it.
-        /// </summary>
+        /// <summary>A dynamic body with one shape (convex, box or sphere), its mass set.</summary>
         public IntPtr CreateDynamicActor(Vector3 position, Quaternion rotation, IntPtr shape, float mass)
         {
-            PxTransform pose = ToTransform(position, rotation);
-            PxRigidDynamic* actor = PxPhysics_createRigidDynamic_mut(s_physics, &pose);
-            if (actor == null)
-                return IntPtr.Zero;
-            AttachShape((IntPtr)actor, shape, Vector3.Zero, Quaternion.Identity);
-            // Trigger shapes count too: a physical volume detect has no others.
-            PxRigidBodyExt_setMassAndUpdateInertia_1((PxRigidBody*)actor, mass, null, true);
-            PxRigidBody_setMaxDepenetrationVelocity_mut((PxRigidBody*)actor, 5f);
-            // A 0.5 m ball dropped from 40 m moves 0.38 m a step when it reaches the land and could pass the
-            // height field between two steps (a quarter of 1000 did). Speculative CCD widens the contact
-            // search by the body's speed, so it is caught.
-            PxRigidBody_setRigidBodyFlag_mut((PxRigidBody*)actor, PxRigidBodyFlag.EnableSpeculativeCcd, true);
-            PxScene_addActor_mut(m_scene, (PxActor*)actor, null);
-            return (IntPtr)actor;
+            return dp_actor_dynamic(m_scene, position, rotation, shape, mass);
         }
 
-        /// <summary>
-        /// A body moved only by SetKinematicTarget: it pushes dynamics and
-        /// carries character controllers, which a teleported static cannot.
-        /// The kinematic flag is set before the shape goes on, since triangle
-        /// meshes are only allowed on kinematic, not simulated, bodies.
-        /// </summary>
+        /// <summary>A body moved only by SetKinematicTarget: it pushes dynamics and carries avatars.</summary>
         public IntPtr CreateKinematicActor(Vector3 position, Quaternion rotation, IntPtr shape)
         {
-            PxTransform pose = ToTransform(position, rotation);
-            PxRigidDynamic* actor = PxPhysics_createRigidDynamic_mut(s_physics, &pose);
-            if (actor == null)
-                return IntPtr.Zero;
-            PxRigidBody_setRigidBodyFlag_mut((PxRigidBody*)actor, PxRigidBodyFlag.Kinematic, true);
-            AttachShape((IntPtr)actor, shape, Vector3.Zero, Quaternion.Identity);
-            PxScene_addActor_mut(m_scene, (PxActor*)actor, null);
-            return (IntPtr)actor;
+            return dp_actor_kinematic(m_scene, position, rotation, shape);
         }
 
-        /// <summary>Where a kinematic body should be at the end of the next step.</summary>
         public void SetKinematicTarget(IntPtr actor, Vector3 position, Quaternion rotation)
         {
-            PxTransform pose = ToTransform(position, rotation);
-            PxRigidDynamic_setKinematicTarget_mut((PxRigidDynamic*)actor, &pose);
+            dp_kinematic_target(actor, position, rotation);
         }
 
         public void SetActorPose(IntPtr actor, Vector3 position, Quaternion rotation)
         {
-            PxTransform pose = ToTransform(position, rotation);
-            PxRigidActor_setGlobalPose_mut((PxRigidActor*)actor, &pose, true);
+            dp_actor_set_pose(actor, position, rotation);
         }
 
         public void GetActorPose(IntPtr actor, out Vector3 position, out Quaternion rotation)
         {
-            PxTransform pose = PxRigidActor_getGlobalPose((PxRigidActor*)actor);
-            position = new Vector3(pose.p.x, pose.p.y, pose.p.z);
-            rotation = new Quaternion(pose.q.x, pose.q.y, pose.q.z, pose.q.w);
+            Vector3 p;
+            Quaternion q;
+            dp_actor_get_pose(actor, &p, &q);
+            position = p;
+            rotation = q;
         }
 
         public void GetBodyVelocities(IntPtr body, out Vector3 linear, out Vector3 angular)
         {
-            PxVec3 v = PxRigidBody_getLinearVelocity((PxRigidBody*)body);
-            PxVec3 w = PxRigidBody_getAngularVelocity((PxRigidBody*)body);
-            linear = new Vector3(v.x, v.y, v.z);
-            angular = new Vector3(w.x, w.y, w.z);
+            Vector3 v, w;
+            dp_body_get_velocities(body, &v, &w);
+            linear = v;
+            angular = w;
         }
 
-        public void SetBodyLinearVelocity(IntPtr body, Vector3 velocity)
-        {
-            PxVec3 v = PxVec3_new_3(velocity.X, velocity.Y, velocity.Z);
-            PxRigidDynamic_setLinearVelocity_mut((PxRigidDynamic*)body, &v, true);
-        }
+        public void SetBodyLinearVelocity(IntPtr body, Vector3 velocity) { dp_body_set_linear_velocity(body, velocity); }
 
-        public void SetBodyAngularVelocity(IntPtr body, Vector3 velocity)
-        {
-            PxVec3 v = PxVec3_new_3(velocity.X, velocity.Y, velocity.Z);
-            PxRigidDynamic_setAngularVelocity_mut((PxRigidDynamic*)body, &v, true);
-        }
+        public void SetBodyAngularVelocity(IntPtr body, Vector3 velocity) { dp_body_set_angular_velocity(body, velocity); }
 
         public Vector3 GetBodyLinearVelocity(IntPtr body)
         {
-            PxVec3 v = PxRigidBody_getLinearVelocity((PxRigidBody*)body);
-            return new Vector3(v.x, v.y, v.z);
+            Vector3 v, w;
+            dp_body_get_velocities(body, &v, &w);
+            return v;
         }
 
-        public bool IsBodySleeping(IntPtr body)
-        {
-            return PxRigidDynamic_isSleeping((PxRigidDynamic*)body);
-        }
+        public bool IsBodySleeping(IntPtr body) { return dp_body_is_sleeping(body) != 0; }
 
-        public void WakeBody(IntPtr body)
-        {
-            PxRigidDynamic_wakeUp_mut((PxRigidDynamic*)body);
-        }
+        public void WakeBody(IntPtr body) { dp_body_wake(body); }
+
+        private const int ModeForce = 0, ModeImpulse = 1, ModeAcceleration = 3;
 
         /// <summary>Apply a force (N) or, with impulse, an instantaneous impulse (N s).</summary>
         public void AddBodyForce(IntPtr body, Vector3 force, bool impulse)
         {
-            PxVec3 f = PxVec3_new_3(force.X, force.Y, force.Z);
-            PxRigidBody_addForce_mut((PxRigidBody*)body, &f, impulse ? PxForceMode.Impulse : PxForceMode.Force, true);
+            dp_body_add_force(body, force, impulse ? ModeImpulse : ModeForce);
         }
 
         public void AddBodyTorque(IntPtr body, Vector3 torque, bool impulse)
         {
-            PxVec3 t = PxVec3_new_3(torque.X, torque.Y, torque.Z);
-            PxRigidBody_addTorque_mut((PxRigidBody*)body, &t, impulse ? PxForceMode.Impulse : PxForceMode.Force, true);
+            dp_body_add_torque(body, torque, impulse ? ModeImpulse : ModeForce);
         }
 
         /// <summary>A mass-free linear acceleration (m/s^2) for this step.</summary>
         public void AddBodyAcceleration(IntPtr body, Vector3 acceleration)
         {
-            PxVec3 a = PxVec3_new_3(acceleration.X, acceleration.Y, acceleration.Z);
-            PxRigidBody_addForce_mut((PxRigidBody*)body, &a, PxForceMode.Acceleration, true);
+            dp_body_add_force(body, acceleration, ModeAcceleration);
         }
 
         /// <summary>An inertia-free angular acceleration (rad/s^2, world frame) for this step.</summary>
         public void AddBodyAngularAcceleration(IntPtr body, Vector3 acceleration)
         {
-            PxVec3 a = PxVec3_new_3(acceleration.X, acceleration.Y, acceleration.Z);
-            PxRigidBody_addTorque_mut((PxRigidBody*)body, &a, PxForceMode.Acceleration, true);
+            dp_body_add_torque(body, acceleration, ModeAcceleration);
         }
 
         /// <summary>A world-frame force (N) applied at a point given in the body's frame.</summary>
         public void AddBodyForceAtLocalPos(IntPtr body, Vector3 force, Vector3 localPos)
         {
-            PxVec3 f = PxVec3_new_3(force.X, force.Y, force.Z);
-            PxVec3 p = PxVec3_new_3(localPos.X, localPos.Y, localPos.Z);
-            PxRigidBodyExt_addForceAtLocalPos((PxRigidBody*)body, &f, &p, PxForceMode.Force, true);
+            dp_body_add_force_at_local_pos(body, force, localPos);
         }
 
-        public void SetBodyMass(IntPtr body, float mass)
-        {
-            PxRigidBodyExt_setMassAndUpdateInertia_1((PxRigidBody*)body, mass, null, true);
-        }
+        public void SetBodyMass(IntPtr body, float mass) { dp_body_set_mass(body, mass); }
+
+        /// <summary>Run the filter shader again for every pair of an actor whose shapes changed kind.</summary>
+        public void ResetFiltering(IntPtr actor) { dp_actor_reset_filtering(m_scene, actor); }
 
         /// <summary>
-        /// Attach a freshly created shape at a local pose and hand its creation
-        /// reference to the actor, so releasing the actor frees the shape. The
-        /// shape pointer stays valid while it is attached.
+        /// Attach a freshly created shape at a local pose and hand it to the actor, so
+        /// releasing the actor frees the shape. The shape pointer stays valid while attached.
         /// </summary>
-        /// <summary>Run the filter shader again for every pair of an actor whose shapes changed kind.</summary>
-        public void ResetFiltering(IntPtr actor)
-        {
-            PxScene_resetFiltering_mut(m_scene, (PxActor*)actor);
-        }
-
         public void AttachShape(IntPtr actor, IntPtr shape, Vector3 localPosition, Quaternion localRotation)
         {
-            if (localPosition != Vector3.Zero || localRotation != Quaternion.Identity)
-                SetShapeLocalPose(shape, localPosition, localRotation);
-            PxRigidActor_attachShape_mut((PxRigidActor*)actor, (PxShape*)shape);
-            PxShape_release_mut((PxShape*)shape);
+            dp_actor_attach_shape(actor, shape, localPosition, localRotation);
         }
 
         public void SetShapeLocalPose(IntPtr shape, Vector3 localPosition, Quaternion localRotation)
         {
-            PxTransform pose = ToTransform(localPosition, localRotation);
-            PxShape_setLocalPose_mut((PxShape*)shape, &pose);
+            dp_shape_set_local_pose(shape, localPosition, localRotation);
         }
 
-        /// <summary>Remove the actor from the scene and release it and its exclusive shapes.</summary>
+        /// <summary>Remove the actor from the scene and release it and its shapes.</summary>
         public void RemoveActor(IntPtr actor)
         {
-            if (actor == IntPtr.Zero)
-                return;
-            PxScene_removeActor_mut(m_scene, (PxActor*)actor, true);
-            PxRigidActor_release_mut((PxRigidActor*)actor);
+            if (actor != IntPtr.Zero)
+                dp_actor_remove(m_scene, actor);
         }
 
         #endregion
@@ -668,17 +367,13 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         #region Joints
 
         /// <summary>
-        /// A D6 joint between two actors, or between an actor and the world when
-        /// one of them is zero. Each frame is given in its own actor's frame (in
-        /// world space for the world side). The frame's X axis is the twist axis.
-        /// Every axis starts locked; SetJointLimits frees what should move.
+        /// A D6 joint between two actors, or between an actor and the world when one of
+        /// them is zero. Each frame is in its own actor's frame (world space for the world
+        /// side). The frame's X axis is the twist axis. Every axis starts locked.
         /// </summary>
         public IntPtr CreateJoint(IntPtr actor0, Vector3 pos0, Quaternion rot0, IntPtr actor1, Vector3 pos1, Quaternion rot1)
         {
-            PxTransform frame0 = ToTransform(pos0, rot0);
-            PxTransform frame1 = ToTransform(pos1, rot1);
-            PxD6Joint* joint = phys_PxD6JointCreate(s_physics, (PxRigidActor*)actor0, &frame0, (PxRigidActor*)actor1, &frame1);
-            return (IntPtr)joint;
+            return dp_joint_create(m_scene, actor0, pos0, rot0, actor1, pos1, rot1);
         }
 
         /// <summary>
@@ -688,89 +383,33 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         /// </summary>
         public void SetJointLimits(IntPtr joint, float slack, float swing, float twist, float stiffness, float damping)
         {
-            PxD6Joint* j = (PxD6Joint*)joint;
-            // PhysX treats a limit with any spring value as soft. A soft limit with no
-            // stiffness holds nothing, so damping alone must leave the limit hard.
-            PxSpring spring = stiffness > 0f
-                ? new PxSpring { stiffness = stiffness, damping = damping }
-                : new PxSpring { stiffness = 0f, damping = 0f };
-
-            // Slack opens the gap along the chain only (the frame's X axis), like the rope
-            // between two planks; sideways stays locked. A free 3D distance limit let the
-            // whole chain slop about and blew a ten-plank bridge apart.
-            PxD6Joint_setMotion_mut(j, PxD6Axis.X, slack > 0f ? PxD6Motion.Limited : PxD6Motion.Locked);
-            PxD6Joint_setMotion_mut(j, PxD6Axis.Y, PxD6Motion.Locked);
-            PxD6Joint_setMotion_mut(j, PxD6Axis.Z, PxD6Motion.Locked);
-            if (slack > 0f)
-            {
-                PxTolerancesScale scale = PxTolerancesScale_new(1f, 10f);
-                PxJointLinearLimitPair limit = stiffness > 0f
-                    ? PxJointLinearLimitPair_new_1(0f, slack, &spring)
-                    : PxJointLinearLimitPair_new(&scale, 0f, slack, -1f);
-                PxD6Joint_setLinearLimit_mut(j, PxD6Axis.X, &limit);
-            }
-
-            const float MinAngle = 0.001f;
-            if (twist <= 0f)
-                PxD6Joint_setMotion_mut(j, PxD6Axis.Twist, PxD6Motion.Locked);
-            else if (twist >= MathF.PI)
-                PxD6Joint_setMotion_mut(j, PxD6Axis.Twist, PxD6Motion.Free);
-            else
-            {
-                float t = Math.Max(twist, MinAngle);
-                PxJointAngularLimitPair limit = stiffness > 0f ? PxJointAngularLimitPair_new_1(-t, t, &spring) : PxJointAngularLimitPair_new(-t, t, -1f);
-                PxD6Joint_setTwistLimit_mut(j, &limit);
-                PxD6Joint_setMotion_mut(j, PxD6Axis.Twist, PxD6Motion.Limited);
-            }
-
-            PxD6Motion swingMotion = swing <= 0f ? PxD6Motion.Locked : swing >= MathF.PI ? PxD6Motion.Free : PxD6Motion.Limited;
-            if (swingMotion == PxD6Motion.Limited)
-            {
-                float s = Math.Min(Math.Max(swing, MinAngle), MathF.PI * 0.99f);
-                PxJointLimitCone cone = stiffness > 0f ? PxJointLimitCone_new_1(s, s, &spring) : PxJointLimitCone_new(s, s, -1f);
-                PxD6Joint_setSwingLimit_mut(j, &cone);
-            }
-            PxD6Joint_setMotion_mut(j, PxD6Axis.Swing1, swingMotion);
-            PxD6Joint_setMotion_mut(j, PxD6Axis.Swing2, swingMotion);
+            dp_joint_set_limits(joint, slack, swing, twist, stiffness, damping);
         }
 
         /// <summary>Force (N) and torque (N m) that break the joint; 0 = never.</summary>
-        public void SetJointBreakForce(IntPtr joint, float force, float torque)
-        {
-            PxJoint_setBreakForce_mut((PxJoint*)joint,
-                force > 0f ? force : float.MaxValue, torque > 0f ? torque : float.MaxValue);
-        }
+        public void SetJointBreakForce(IntPtr joint, float force, float torque) { dp_joint_set_break(joint, force, torque); }
 
-        public bool IsJointBroken(IntPtr joint)
-        {
-            return (PxJoint_getConstraintFlags((PxJoint*)joint) & PxConstraintFlags.Broken) != 0;
-        }
+        public bool IsJointBroken(IntPtr joint) { return dp_joint_is_broken(joint) != 0; }
 
         /// <summary>The force and torque the joint applied in the last step.</summary>
         public void GetJointForce(IntPtr joint, out Vector3 force, out Vector3 torque)
         {
-            PxVec3 f, t;
-            PxConstraint* constraint = PxJoint_getConstraint((PxJoint*)joint);
-            PxConstraint_getForce(constraint, &f, &t);
-            force = new Vector3(f.x, f.y, f.z);
-            torque = new Vector3(t.x, t.y, t.z);
+            Vector3 f, t;
+            dp_joint_get_force(joint, &f, &t);
+            force = f;
+            torque = t;
         }
 
         public void ReleaseJoint(IntPtr joint)
         {
             if (joint != IntPtr.Zero)
-                PxJoint_release_mut((PxJoint*)joint);
+                dp_joint_release(joint);
         }
 
-        /// <summary>
-        /// More solver passes for a body in a chain: with the default 4 a long chain
-        /// stretches and jitters. Damping lets a swinging chain settle.
-        /// </summary>
+        /// <summary>More solver passes for a body in a chain, and damping so a swinging chain settles.</summary>
         public void SetChainBody(IntPtr body, uint positionIterations, uint velocityIterations, float linearDamping, float angularDamping)
         {
-            PxRigidDynamic_setSolverIterationCounts_mut((PxRigidDynamic*)body, positionIterations, velocityIterations);
-            PxRigidBody_setLinearDamping_mut((PxRigidBody*)body, linearDamping);
-            PxRigidBody_setAngularDamping_mut((PxRigidBody*)body, angularDamping);
+            dp_body_set_chain(body, positionIterations, velocityIterations, linearDamping, angularDamping);
         }
 
         #endregion
@@ -778,77 +417,27 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         #region Character controllers
 
         /// <summary>
-        /// Create a Z-up capsule controller centred on position. The capsule's
-        /// total height is height + 2 * radius. Returns an opaque handle for
-        /// the other character calls, or IntPtr.Zero on failure.
+        /// A Z-up capsule controller centred on position; total height is height + 2 * radius.
+        /// Returns an opaque handle for the other character calls, or IntPtr.Zero on failure.
         /// </summary>
         public IntPtr CreateCharacter(Vector3 position, float radius, float height, float stepOffset, float slopeLimit)
         {
-            if (m_controllerManager == null)
-            {
-                m_controllerManager = phys_PxCreateControllerManager(m_scene, false);
-                m_controllerFilterData = (PxFilterData*)System.Runtime.InteropServices.NativeMemory.Alloc((nuint)sizeof(PxFilterData));
-                // Avatars sweep against solid shapes and each other, as in ubOde.
-                *m_controllerFilterData = PxFilterData_new_2(QuerySolid | QueryAgent, 0, 0, 0);
-                m_controllerFilters = PxControllerFilters_new(m_controllerFilterData, null, null);
-            }
-
-            PxCapsuleControllerDesc* desc = PxCapsuleControllerDesc_new_alloc();
-            PxCapsuleControllerDesc_setToDefault_mut(desc);
-            desc->radius = radius;
-            desc->height = height;
-            desc->upDirection = PxVec3_new_3(0f, 0f, 1f);
-            desc->position = PxExtendedVec3_new_1(position.X, position.Y, position.Z);
-            desc->stepOffset = stepOffset;
-            desc->slopeLimit = slopeLimit;
-            desc->contactOffset = 0.05f;
-            desc->material = m_defaultMaterial;
-
-            PxController* controller = null;
-            if (PxControllerDesc_isValid((PxControllerDesc*)desc))
-                controller = PxControllerManager_createController_mut(m_controllerManager, (PxControllerDesc*)desc);
-            PxCapsuleControllerDesc_delete(desc);
-
-            if (controller != null)
-            {
-                // Tag the capsule so ray casts can find avatars.
-                PxRigidActor* actor = (PxRigidActor*)PxController_getActor(controller);
-                PxShape* shape;
-                if (PxRigidActor_getShapes(actor, &shape, 1, 0) == 1)
-                {
-                    PxFilterData fd = PxFilterData_new_2(QueryAgent, 0, 0, 0);
-                    PxShape_setQueryFilterData_mut(shape, &fd);
-                }
-            }
-
-            return (IntPtr)controller;
+            return dp_character_create(m_scene, position, radius, height, stepOffset, slopeLimit);
         }
 
-        /// <summary>
-        /// Sweep the controller by displacement. Returns the PxControllerCollisionFlags
-        /// bits: 1 sides, 2 up, 4 down.
-        /// </summary>
+        /// <summary>Sweep the controller by displacement. Returns the collision bits: 1 sides, 2 up, 4 down.</summary>
         public byte MoveCharacter(IntPtr handle, Vector3 displacement, float dt)
         {
-            PxVec3 disp = PxVec3_new_3(displacement.X, displacement.Y, displacement.Z);
-            fixed (PxControllerFilters* filters = &m_controllerFilters)
-            {
-                return (byte)PxController_move_mut((PxController*)handle, &disp, 0.001f, dt, filters, null);
-            }
+            return dp_character_move(m_scene, handle, displacement, dt);
         }
 
         /// <summary>The highest ledge the controller steps up onto by itself.</summary>
-        public void SetCharacterStepOffset(IntPtr handle, float stepOffset)
-        {
-            PxController_setStepOffset_mut((PxController*)handle, stepOffset);
-        }
+        public void SetCharacterStepOffset(IntPtr handle, float stepOffset) { dp_character_set_step_offset(handle, stepOffset); }
 
         /// <summary>The kinematic actor PhysX moves for a controller, as seen in query results.</summary>
-        public IntPtr GetCharacterActor(IntPtr handle)
-        {
-            return (IntPtr)PxController_getActor((PxController*)handle);
-        }
+        public IntPtr GetCharacterActor(IntPtr handle) { return dp_character_actor(handle); }
 
+        [StructLayout(LayoutKind.Sequential)]
         public struct RayHit
         {
             public IntPtr Actor;
@@ -857,169 +446,110 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             public float Distance;
         }
 
-        /// <summary>
-        /// Every shape of the given query categories along a ray, nearest
-        /// first, up to hits.Length. Returns the number of hits written.
-        /// </summary>
+        /// <summary>Every shape of the given query categories along a ray, nearest first, up to hits.Length.</summary>
         public int Raycast(Vector3 origin, Vector3 direction, float length, uint categoryMask, RayHit[] hits)
         {
-            if (length <= 0f || direction.LengthSquared() < 1e-12f)
-                return 0;
-            direction = Vector3.Normalize(direction);
-            PxVec3 o = PxVec3_new_3(origin.X, origin.Y, origin.Z);
-            PxVec3 dir = PxVec3_new_3(direction.X, direction.Y, direction.Z);
-            PxQueryFilterData filter = PxQueryFilterData_new();
-            filter.data = PxFilterData_new_2(categoryMask, 0, 0, 0);
-            filter.flags = PxQueryFlags.Static | PxQueryFlags.Dynamic | PxQueryFlags.NoBlock;
-
-            const int Max = 64;
-            PxRaycastHit* buffer = stackalloc PxRaycastHit[Max];
-            bool blockingHit;
-            int count = PxSceneQueryExt_raycastMultiple(m_scene, &o, &dir, length,
-                PxHitFlags.Position | PxHitFlags.Normal, buffer, Max, &blockingHit, &filter, null, null);
-            if (count < 0)
-                count = Max;            // overflow: the buffer holds Max valid hits
-
-            // Touching hits are not sorted; order them nearest first.
-            Span<int> order = stackalloc int[count];
-            for (int i = 0; i < count; i++)
-                order[i] = i;
-            for (int i = 1; i < count; i++)
-            {
-                int k = order[i];
-                int j = i - 1;
-                while (j >= 0 && buffer[order[j]].distance > buffer[k].distance)
-                {
-                    order[j + 1] = order[j];
-                    j--;
-                }
-                order[j + 1] = k;
-            }
-
-            int n = Math.Min(count, hits.Length);
-            for (int i = 0; i < n; i++)
-            {
-                PxRaycastHit* h = buffer + order[i];
-                hits[i].Actor = (IntPtr)h->actor;
-                hits[i].Position = new Vector3(h->position.x, h->position.y, h->position.z);
-                hits[i].Normal = new Vector3(h->normal.x, h->normal.y, h->normal.z);
-                hits[i].Distance = h->distance;
-            }
-            return n;
+            fixed (RayHit* h = hits)
+                return dp_raycast(m_scene, origin, direction, length, categoryMask, h, hits.Length);
         }
 
-        public Vector3 GetCharacterPosition(IntPtr handle)
-        {
-            PxExtendedVec3* p = PxController_getPosition((PxController*)handle);
-            return new Vector3((float)p->x, (float)p->y, (float)p->z);
-        }
+        public Vector3 GetCharacterPosition(IntPtr handle) { return dp_character_get_position(handle); }
 
-        public void SetCharacterPosition(IntPtr handle, Vector3 position)
-        {
-            PxExtendedVec3 p = PxExtendedVec3_new_1(position.X, position.Y, position.Z);
-            PxController_setPosition_mut((PxController*)handle, &p);
-        }
+        public void SetCharacterPosition(IntPtr handle, Vector3 position) { dp_character_set_position(handle, position); }
 
-        public void ResizeCharacter(IntPtr handle, float radius, float height)
-        {
-            PxCapsuleController_setRadius_mut((PxCapsuleController*)handle, radius);
-            PxController_resize_mut((PxController*)handle, height);
-        }
+        public void ResizeCharacter(IntPtr handle, float radius, float height) { dp_character_resize(handle, radius, height); }
 
         public void ReleaseCharacter(IntPtr handle)
         {
             if (handle != IntPtr.Zero)
-                PxController_release_mut((PxController*)handle);
+                dp_character_release(handle);
         }
 
         #endregion
 
-        public void RemoveTerrain()
-        {
-            if (m_terrainActor != null)
-            {
-                PxScene_removeActor_mut(m_scene, (PxActor*)m_terrainActor, true);
-                PxRigidActor_release_mut((PxRigidActor*)m_terrainActor);
-                m_terrainActor = null;
-            }
-            if (m_terrainHeightField != null)
-            {
-                PxHeightField_release_mut(m_terrainHeightField);
-                m_terrainHeightField = null;
-            }
-        }
+        /// <summary>Advance the scene by one fixed step and block until results are ready.</summary>
+        public void Step(float dt) { dp_scene_step(m_scene, dt); }
 
-        /// <summary>
-        /// Advance the scene by one fixed step and block until results are ready.
-        /// </summary>
-        public void Step(float dt)
-        {
-            uint error = 0;
-            PxScene_simulate_mut(m_scene, dt, null, null, 0, true);
-            PxScene_fetchResults_mut(m_scene, true, &error);
-        }
-
-        public uint ActorCount
-        {
-            get
-            {
-                return PxScene_getNbActors(m_scene,
-                    PxActorTypeFlags.RigidStatic | PxActorTypeFlags.RigidDynamic);
-            }
-        }
+        public uint ActorCount { get { return dp_scene_actor_count(m_scene); } }
 
         public void Dispose()
         {
-            if (m_scene != null)
+            // Callers release their controllers first; the DLL releases the manager before the scene.
+            if (m_scene != IntPtr.Zero)
             {
-                // Callers release their controllers first; the manager must go before the scene.
-                if (m_controllerManager != null)
-                {
-                    PxControllerManager_release_mut(m_controllerManager);
-                    m_controllerManager = null;
-                }
-                if (m_controllerFilterData != null)
-                {
-                    System.Runtime.InteropServices.NativeMemory.Free(m_controllerFilterData);
-                    m_controllerFilterData = null;
-                }
-                RemoveTerrain();
-                PxScene_release_mut(m_scene);
-                m_scene = null;
-            }
-            foreach (IntPtr material in m_materials.Values)
-                PxRefCounted_release_mut((PxRefCounted*)material);
-            m_materials.Clear();
-            if (m_eventCallback != null)
-            {
-                destroy_simulation_event_callbacks(m_eventCallback);
-                m_eventCallback = null;
+                dp_scene_release(m_scene);
+                m_scene = IntPtr.Zero;
             }
             if (m_self.IsAllocated)
                 m_self.Free();
-            if (m_defaultMaterial != null)
-            {
-                PxRefCounted_release_mut((PxRefCounted*)m_defaultMaterial);
-                m_defaultMaterial = null;
-            }
-            if (m_dispatcher != null)
-            {
-                PxDefaultCpuDispatcher_release_mut(m_dispatcher);
-                m_dispatcher = null;
-            }
-
-            lock (s_sdkLock)
-            {
-                s_sceneCount--;
-                if (s_sceneCount == 0 && s_physics != null)
-                {
-                    phys_PxCloseExtensions();
-                    PxPhysics_release_mut(s_physics);
-                    PxFoundation_release_mut(s_foundation);
-                    s_physics = null;
-                    s_foundation = null;
-                }
-            }
         }
+
+        #region DreamPhysX.dll
+
+        [DllImport(NativeName)] private static extern int dp_has_gpu_support();
+        [DllImport(NativeName)] private static extern uint dp_physx_version();
+        [DllImport(NativeName)] private static extern IntPtr dp_scene_create(Vector3 gravity, uint workerThreads, int useGpu,
+            delegate* unmanaged[Cdecl]<IntPtr, DpContact*, void> onContact,
+            delegate* unmanaged[Cdecl]<IntPtr, IntPtr, IntPtr, int, void> onTrigger, IntPtr user);
+        [DllImport(NativeName)] private static extern int dp_scene_gpu(IntPtr scene);
+        [DllImport(NativeName)] private static extern IntPtr dp_scene_gpu_name(IntPtr scene);
+        [DllImport(NativeName)] private static extern void dp_scene_release(IntPtr scene);
+        [DllImport(NativeName)] private static extern void dp_scene_step(IntPtr scene, float dt);
+        [DllImport(NativeName)] private static extern uint dp_scene_actor_count(IntPtr scene);
+        [DllImport(NativeName)] private static extern float dp_terrain_set(IntPtr scene, float* heights, int sizeX, int sizeY);
+        [DllImport(NativeName)] private static extern void dp_terrain_remove(IntPtr scene);
+        [DllImport(NativeName)] private static extern IntPtr dp_terrain_actor(IntPtr scene);
+        [DllImport(NativeName)] private static extern IntPtr dp_shape_box(IntPtr scene, Vector3 halfExtents);
+        [DllImport(NativeName)] private static extern IntPtr dp_shape_sphere(IntPtr scene, float radius);
+        [DllImport(NativeName)] private static extern IntPtr dp_shape_trimesh(IntPtr scene, IntPtr vertices, int vertexStride, int vertexCount,
+            IntPtr indices, int triangleStride, int indexCount, int* triangleCount);
+        [DllImport(NativeName)] private static extern IntPtr dp_shape_convex(IntPtr scene, IntPtr vertices, int vertexStride, int vertexCount, int* hullVertexCount);
+        [DllImport(NativeName)] private static extern void dp_shape_set_kind(IntPtr shape, int kind);
+        [DllImport(NativeName)] private static extern void dp_shape_set_material(IntPtr scene, IntPtr shape, float friction, float restitution);
+        [DllImport(NativeName)] private static extern void dp_shape_set_local_pose(IntPtr shape, Vector3 position, Quaternion rotation);
+        [DllImport(NativeName)] private static extern void dp_shape_release(IntPtr shape);
+        [DllImport(NativeName)] private static extern IntPtr dp_actor_static(IntPtr scene, Vector3 position, Quaternion rotation, IntPtr shape);
+        [DllImport(NativeName)] private static extern IntPtr dp_actor_dynamic(IntPtr scene, Vector3 position, Quaternion rotation, IntPtr shape, float mass);
+        [DllImport(NativeName)] private static extern IntPtr dp_actor_kinematic(IntPtr scene, Vector3 position, Quaternion rotation, IntPtr shape);
+        [DllImport(NativeName)] private static extern void dp_actor_attach_shape(IntPtr actor, IntPtr shape, Vector3 localPosition, Quaternion localRotation);
+        [DllImport(NativeName)] private static extern void dp_actor_remove(IntPtr scene, IntPtr actor);
+        [DllImport(NativeName)] private static extern void dp_actor_set_pose(IntPtr actor, Vector3 position, Quaternion rotation);
+        [DllImport(NativeName)] private static extern void dp_actor_get_pose(IntPtr actor, Vector3* position, Quaternion* rotation);
+        [DllImport(NativeName)] private static extern void dp_actor_reset_filtering(IntPtr scene, IntPtr actor);
+        [DllImport(NativeName)] private static extern void dp_kinematic_target(IntPtr actor, Vector3 position, Quaternion rotation);
+        [DllImport(NativeName)] private static extern void dp_body_get_velocities(IntPtr body, Vector3* linear, Vector3* angular);
+        [DllImport(NativeName)] private static extern void dp_body_set_linear_velocity(IntPtr body, Vector3 v);
+        [DllImport(NativeName)] private static extern void dp_body_set_angular_velocity(IntPtr body, Vector3 v);
+        [DllImport(NativeName)] private static extern int dp_body_is_sleeping(IntPtr body);
+        [DllImport(NativeName)] private static extern void dp_body_wake(IntPtr body);
+        [DllImport(NativeName)] private static extern void dp_body_add_force(IntPtr body, Vector3 force, int mode);
+        [DllImport(NativeName)] private static extern void dp_body_add_torque(IntPtr body, Vector3 torque, int mode);
+        [DllImport(NativeName)] private static extern void dp_body_add_force_at_local_pos(IntPtr body, Vector3 force, Vector3 localPos);
+        [DllImport(NativeName)] private static extern void dp_body_set_mass(IntPtr body, float mass);
+        [DllImport(NativeName)] private static extern void dp_body_set_angular_locks(IntPtr body, byte locks);
+        [DllImport(NativeName)] private static extern void dp_body_set_chain(IntPtr body, uint positionIterations, uint velocityIterations,
+            float linearDamping, float angularDamping);
+        [DllImport(NativeName)] private static extern IntPtr dp_joint_create(IntPtr scene, IntPtr actor0, Vector3 pos0, Quaternion rot0,
+            IntPtr actor1, Vector3 pos1, Quaternion rot1);
+        [DllImport(NativeName)] private static extern void dp_joint_set_limits(IntPtr joint, float slack, float swing, float twist, float stiffness, float damping);
+        [DllImport(NativeName)] private static extern void dp_joint_set_break(IntPtr joint, float force, float torque);
+        [DllImport(NativeName)] private static extern int dp_joint_is_broken(IntPtr joint);
+        [DllImport(NativeName)] private static extern void dp_joint_get_force(IntPtr joint, Vector3* force, Vector3* torque);
+        [DllImport(NativeName)] private static extern void dp_joint_release(IntPtr joint);
+        [DllImport(NativeName)] private static extern IntPtr dp_character_create(IntPtr scene, Vector3 position, float radius, float height,
+            float stepOffset, float slopeLimit);
+        [DllImport(NativeName)] private static extern byte dp_character_move(IntPtr scene, IntPtr character, Vector3 displacement, float dt);
+        [DllImport(NativeName)] private static extern void dp_character_set_step_offset(IntPtr character, float stepOffset);
+        [DllImport(NativeName)] private static extern IntPtr dp_character_actor(IntPtr character);
+        [DllImport(NativeName)] private static extern Vector3 dp_character_get_position(IntPtr character);
+        [DllImport(NativeName)] private static extern void dp_character_set_position(IntPtr character, Vector3 position);
+        [DllImport(NativeName)] private static extern void dp_character_resize(IntPtr character, float radius, float height);
+        [DllImport(NativeName)] private static extern void dp_character_release(IntPtr character);
+        [DllImport(NativeName)] private static extern int dp_overlap_capsule(IntPtr scene, Vector3 center, float radius, float halfHeight,
+            uint categoryMask, IntPtr* hits, int maxHits);
+        [DllImport(NativeName)] private static extern int dp_raycast(IntPtr scene, Vector3 origin, Vector3 direction, float length,
+            uint categoryMask, RayHit* hits, int maxHits);
+
+        #endregion
     }
 }

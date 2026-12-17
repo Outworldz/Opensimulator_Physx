@@ -46,10 +46,6 @@ namespace OpenSim.Region.PhysicsModule.PhysX
     {
         private static readonly ILog m_log = LogManager.GetLogger(MethodBase.GetCurrentMethod().DeclaringType);
 
-        // The MagicPhysX binding resolves its native library from this path
-        // relative to the application base directory. There is no dllmap.
-        private const string NativeName = "libmagicphysx";
-
         private PhysXScene m_scene = null;
         private PhysXJointScript m_jointScript = null;
 
@@ -93,15 +89,23 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 m_log.Error("[PHYSX] Opensim.ini meshing option must be set to \"Meshmerizer\" or \"ubODEMeshmerizer\"");
             }
 
-            string nativePath = GetNativePath();
+            string nativePath = PhysXApi.NativePath();
             if (!File.Exists(nativePath))
             {
                 m_log.ErrorFormat("[PHYSX] Native library not found at {0}; PhysX disabled", nativePath);
                 return;
             }
 
-            m_log.InfoFormat("[PHYSX] PhysX 5.1.3 via MagicPhysX {0}, native {1}",
-                typeof(MagicPhysX.NativeMethods).Assembly.GetName().Version, nativePath);
+            try
+            {
+                m_log.InfoFormat("[PHYSX] PhysX {0} via DreamPhysX ({1}), native {2}", PhysXApi.PhysXVersion(),
+                    PhysXApi.DllHasGpu() ? "GPU capable" : "CPU only", nativePath);
+            }
+            catch (Exception e)
+            {
+                m_log.ErrorFormat("[PHYSX] {0} would not load ({1}); PhysX disabled", nativePath, e.Message);
+                return;
+            }
             m_Enabled = true;
         }
 
@@ -146,38 +150,5 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         }
 
         #endregion
-
-        /// <summary>
-        /// Mirrors the lookup in MagicPhysX's DllImport resolver:
-        /// runtimes/{os}-{arch}/native/libmagicphysx.{ext}
-        /// </summary>
-        private static string GetNativePath()
-        {
-            string os, ext;
-            if (RuntimeInformation.IsOSPlatform(OSPlatform.Windows))
-            {
-                os = "win";
-                ext = ".dll";
-            }
-            else if (RuntimeInformation.IsOSPlatform(OSPlatform.OSX))
-            {
-                os = "osx";
-                ext = ".dylib";
-            }
-            else
-            {
-                os = "linux";
-                ext = ".so";
-            }
-
-            string arch = RuntimeInformation.OSArchitecture switch
-            {
-                Architecture.Arm64 => "arm64",
-                Architecture.X86 => "x86",
-                _ => "x64"
-            };
-
-            return Path.Combine(AppContext.BaseDirectory, "runtimes", os + "-" + arch, "native", NativeName + ext);
-        }
     }
 }

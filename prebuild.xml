@@ -28,7 +28,6 @@
   <Reference name="OpenSim.Region.Framework"/>
   <Reference name="OpenSim.Region.PhysicsModules.SharedBase"/>
   <Reference name="Mono.Addins" path="../../bin/"/>
-  <Reference name="MagicPhysX.dll" path="../../bin/"/>
   <Reference name="log4net" path="../../bin/"/>
   <Reference name="XMLRPC" path="../../bin/"/>
 

@@ -76,6 +76,10 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         // [PhysX] JointWindScale: how hard the region wind pushes jointed bodies (0 = off). 1 is real air;
         // a plank bridge then barely moves in a breeze, so the default is ten times that.
         private float m_jointWindScale = 10f;
+        // [PhysX] UseGpu: run rigid bodies and the broad phase on an NVIDIA GPU (CUDA). Off by default;
+        // without a usable GPU the scene runs on the CPU as usual.
+        private bool m_useGpu = false;
+
         // [PhysX] AvatarWeight: an avatar standing on a jointed body pushes it down with its weight.
         private bool m_avatarWeight = true;
 
@@ -575,6 +579,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 m_wakeScale = Math.Clamp(physicsconfig.GetFloat("WakeScale", m_wakeScale), 0f, 5f);
                 m_jointWindScale = Math.Clamp(physicsconfig.GetFloat("JointWindScale", m_jointWindScale), 0f, 100f);
                 m_avatarWeight = physicsconfig.GetBoolean("AvatarWeight", m_avatarWeight);
+                m_useGpu = physicsconfig.GetBoolean("UseGpu", m_useGpu);
                 if (physicsconfig.GetBoolean("Wakes", true) && m_wakeScale > 0f)
                     m_wake = new PhysXWakeField(physicsconfig.GetFloat("WakeLife", 20f));
 
@@ -607,13 +612,22 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             m_halfStep = m_fixedStep * 0.5f;
             m_gravity = gravity.Z;
 
-            m_api = new PhysXApi(gravity, workerThreads);
+            m_api = new PhysXApi(gravity, workerThreads, m_useGpu);
             if (!m_api.IsValid)
             {
                 m_log.ErrorFormat("[PHYSX] {0}: failed to create PxScene; physics disabled", PhysicsSceneName);
                 m_api.Dispose();
                 m_api = null;
                 return;
+            }
+
+            if (m_useGpu)
+            {
+                if (m_api.UsesGpu)
+                    m_log.InfoFormat("[PHYSX] {0}: running on the GPU ({1})", PhysicsSceneName, m_api.GpuName);
+                else
+                    m_log.WarnFormat("[PHYSX] {0}: UseGpu is on but no usable NVIDIA GPU (or no PhysXGpu_64.dll); running on the CPU",
+                        PhysicsSceneName);
             }
 
             m_api.OnContactReport = OnContact;

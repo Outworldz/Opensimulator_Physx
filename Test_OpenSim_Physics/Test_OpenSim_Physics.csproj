@@ -12,6 +12,8 @@
          Override with -p:OpenSimBin=<path>\ (trailing backslash). -->
     <OpenSimBin Condition="'$(OpenSimBin)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\..\..\bin\'))</OpenSimBin>
     <!-- Override with -p:PhysXDll=<path> -p:PhysXDllPrivate=true to test a build that could not be copied into bin -->
+    <!-- The DreamPhysX native build (native/DreamPhysX/build.ps1). -->
+    <DreamPhysXDir Condition="'$(DreamPhysXDir)' == ''">$([System.IO.Path]::GetFullPath('$(MSBuildThisFileDirectory)..\native\DreamPhysX\build\Release\'))</DreamPhysXDir>
     <PhysXDll Condition="'$(PhysXDll)' == ''">$(OpenSimBin)OpenSim.Region.PhysicsModule.PhysX.dll</PhysXDll>
     <PhysXDllPrivate Condition="'$(PhysXDllPrivate)' == ''">false</PhysXDllPrivate>
   </PropertyGroup>
@@ -49,7 +51,8 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- MagicPhysX's resolver loads natives from AppContext.BaseDirectory/runtimes/... -->
-    <None Include="$(OpenSimBin)runtimes\win-x64\native\libmagicphysx.dll" Link="runtimes\win-x64\native\libmagicphysx.dll" CopyToOutputDirectory="PreserveNewest" />
+    <!-- PhysXApi loads DreamPhysX from AppContext.BaseDirectory/runtimes/win-x64/native; take the freshly built one. -->
+    <None Include="$(DreamPhysXDir)DreamPhysX.dll" Link="runtimes\win-x64\native\DreamPhysX.dll" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="$(DreamPhysXDir)PhysXGpu_64.dll" Link="runtimes\win-x64\native\PhysXGpu_64.dll" CopyToOutputDirectory="PreserveNewest" Condition="Exists('$(DreamPhysXDir)PhysXGpu_64.dll')" />
   </ItemGroup>
 </Project>
