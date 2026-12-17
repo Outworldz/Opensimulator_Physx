@@ -71,6 +71,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             mesher.AddRegion(m_scene);
             mesher.RegionLoaded(m_scene);
 
+            PhysXTestGpu.Apply(config);
             m_physics = new PhysXScene(m_scene, config, "PhysX", "test");
             m_physics.RegionLoaded();
         }
@@ -123,6 +124,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             mesher.AddRegion(scene);
             mesher.RegionLoaded(scene);
 
+            PhysXTestGpu.Apply(config);
             PhysXScene physics = new PhysXScene(scene, config, "PhysX", "test");
             try
             {
@@ -850,6 +852,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             mesher.Initialise(config);
             mesher.AddRegion(scene);
             mesher.RegionLoaded(scene);
+            PhysXTestGpu.Apply(config);
             m_physics = new PhysXScene(scene, config, "PhysX", "test");
             m_physics.RegionLoaded();
 
@@ -1074,6 +1077,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             mesher.AddRegion(scene);
             mesher.RegionLoaded(scene);
 
+            PhysXTestGpu.Apply(config);
             PhysXScene physics = new PhysXScene(scene, config, "PhysX", "test");
             physics.RegionLoaded();
             physics.SetWaterLevel(20f);

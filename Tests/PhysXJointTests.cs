@@ -87,6 +87,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             mesher.AddRegion(scene);
             mesher.RegionLoaded(scene);
 
+            PhysXTestGpu.Apply(config);
             PhysXScene physics = new PhysXScene(scene, config, "PhysX", "test");
             physics.RegionLoaded();
             float[] heights = new float[RegionSize * RegionSize];

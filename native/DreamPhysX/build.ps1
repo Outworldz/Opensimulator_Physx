@@ -1,4 +1,4 @@
-# Build DreamPhysX.dll. Usage: powershell -File build.ps1 [-Sdk <PhysX-SDK folder>] [-Preset vc18win64-cpu-only]
+# Build DreamPhysX.dll. Usage: powershell -File build.ps1 [-Sdk <PhysX-SDK folder>] [-Preset vc18win64-cpu-only | vc17win64-gpu]
 # Without -Sdk it looks for a folder named PhysX-SDK next to any parent folder of this script.
 param([string]$Sdk = "", [string]$Preset = "vc18win64-cpu-only")
 $ErrorActionPreference = "Stop"
@@ -33,4 +33,10 @@ if ($LASTEXITCODE) { throw "cmake configure failed" }
 & $cmake --build $build --config Release
 if ($LASTEXITCODE) { throw "cmake build failed" }
 $dll = Join-Path $build "Release\DreamPhysX.dll"
+if ($gpu -eq "ON") {
+    # DreamPhysX loads PhysXGpu_64.dll from its own folder: ship them side by side.
+    $gpuDll = Join-Path $libs "PhysXGpu_64.dll"
+    if (-not (Test-Path $gpuDll)) { throw "GPU build but no $gpuDll. Build the SDK with a GPU preset first." }
+    Copy-Item $gpuDll (Join-Path $build "Release") -Force
+}
 Write-Host "Built $dll (GPU $gpu, PhysX libs: $libs)"

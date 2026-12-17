@@ -78,6 +78,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             mesher.AddRegion(scene);
             mesher.RegionLoaded(scene);
 
+            PhysXTestGpu.Apply(config);
             PhysXScene physics = new PhysXScene(scene, config, "PhysX", "test");
             physics.RegionLoaded();
             physics.SetTerrain(new float[RegionSize * RegionSize]);   // sea floor at 0 m

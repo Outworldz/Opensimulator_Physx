@@ -12,6 +12,7 @@ using OpenSim.Framework;
 using OpenSim.Region.Framework.Interfaces;
 using OpenSim.Region.Framework.Scenes;
 using OpenSim.Region.PhysicsModule.PhysX;
+using OpenSim.Region.PhysicsModule.PhysX.Tests;
 using OpenSim.Region.PhysicsModule.ubODEMeshing;
 using OpenSim.Region.PhysicsModules.SharedBase;
 using RegionInfo = OpenSim.Framework.RegionInfo;
@@ -118,6 +119,7 @@ public class PhysXBench
 
         if (Engine == "PhysX")
         {
+            PhysXTestGpu.Apply(config);
             var physx = new PhysXScene(scene, config, "PhysX", "bench");
             physx.RegionLoaded();
             return physx;

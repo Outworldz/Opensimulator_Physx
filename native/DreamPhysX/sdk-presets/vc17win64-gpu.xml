@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<preset name="vc17win64-gpu" comment="VS 2022 Win64 PhysX with GPU (PhysXGpu_64.dll), static CPU libs /MT for DreamPhysX">
+  <platform targetPlatform="win64" compiler="vc17" />
+  <CMakeSwitches>
+    <cmakeSwitch name="PX_BUILDSNIPPETS" value="False" comment="Generate the snippets" />
+    <cmakeSwitch name="PX_BUILDPVDRUNTIME" value="False" comment="Generate the OmniPVD project" />
+    <cmakeSwitch name="PX_GENERATE_STATIC_LIBRARIES" value="True" comment="Generate static libraries" />
+    <cmakeSwitch name="PX_GENERATE_GPU_PROJECTS" value="True" comment="Generate the GPU projects, if possible." />
+    <cmakeSwitch name="PX_GENERATE_GPU_PROJECTS_ONLY" value="False" comment="Generate ONLY the GPU projects, if possible." />
+    <cmakeSwitch name="PX_SCALAR_MATH" value="False" comment="Disable SIMD math" />
+    <cmakeSwitch name="NV_USE_STATIC_WINCRT" value="True" comment="/MT: no VC++ runtime needed on grid PCs" />
+    <cmakeSwitch name="NV_USE_DEBUG_WINCRT" value="True" comment="debug runtime in debug builds" />
+    <cmakeSwitch name="PX_FLOAT_POINT_PRECISE_MATH" value="False" comment="Float point precise math" />
+    <cmakeSwitch name="PX_GENERATE_GPU_STATIC_LIBRARIES" value="False" comment="Generate PhysXGPU static libraries" />
+    <cmakeSwitch name="PX_GENERATE_GPU_REDUCED_ARCHITECTURES" value="True" comment="sm 80,86,89,90,100,120 (RTX 30xx and newer)" />
+  </CMakeSwitches>
+  <CMakeParams>
+    <cmakeParam name="CMAKE_INSTALL_PREFIX" value="install/vc17win64-gpu/PhysX" comment="Install path relative to PhysX SDK root" />
+  </CMakeParams>
+</preset>
