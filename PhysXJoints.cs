@@ -194,6 +194,101 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             return Add(end, null, edge, AlongX(-d), AtAnchor(p));
         }
 
+        /// <summary>The most prims one weld may take (the neighbour search compares every pair).</summary>
+        public const int MaxWeld = 256;
+
+        /// <summary>
+        /// Weld prims into one breakable piece: every two prims whose boxes share a face
+        /// (within touch metres) get a locked joint, and with anchorBottom the lowest prims
+        /// are also fixed to the world where they stand. Each joint snaps at p's break force
+        /// or torque, so a hard enough hit knocks chunks loose. Returns the joints made.
+        /// </summary>
+        public List<PhysXJoint> Weld(IList<PhysXPrim> prims, PhysXJointParams p, bool anchorBottom, float touch = 0.05f)
+        {
+            var made = new List<PhysXJoint>();
+            if (prims == null || prims.Count == 0 || prims.Count > MaxWeld)
+                return made;
+            p = Welded(p);
+
+            int n = prims.Count;
+            var min = new Vector3[n];
+            var max = new Vector3[n];
+            float lowest = float.MaxValue;
+            for (int i = 0; i < n; i++)
+            {
+                WorldBox(prims[i], out min[i], out max[i]);
+                lowest = Math.Min(lowest, min[i].Z);
+            }
+
+            for (int i = 0; i < n; i++)
+                for (int j = i + 1; j < n; j++)
+                {
+                    if (prims[i] == prims[j] || prims[i].Root == prims[j].Root)
+                        continue;       // the same actor needs no joint
+                    if (!ShareAFace(min[i], max[i], min[j], max[j], touch))
+                        continue;
+                    PhysXJoint joint = Join(prims[i], prims[j], p);
+                    if (joint != null)
+                        made.Add(joint);
+                }
+
+            if (anchorBottom)
+                for (int i = 0; i < n; i++)
+                {
+                    if (min[i].Z > lowest + touch)
+                        continue;
+                    Vector3 c = prims[i].WorldPosition;
+                    PhysXJoint joint = Anchor(prims[i], new Vector3(c.X, c.Y, min[i].Z), p);
+                    if (joint != null)
+                        made.Add(joint);
+                }
+            return made;
+        }
+
+        /// <summary>A weld does not bend, twist, stretch or sway; only its break force and torque count.</summary>
+        public static PhysXJointParams Welded(PhysXJointParams p)
+        {
+            p.Swing = 0f;
+            p.Twist = 0f;
+            p.Slack = 0f;
+            p.Sway = 0f;
+            p.Stiffness = 0f;
+            return p;
+        }
+
+        /// <summary>The world axis-aligned box around a prim's turned box.</summary>
+        public static void WorldBox(PhysXPrim prim, out Vector3 min, out Vector3 max)
+        {
+            Vector3 half = prim.Size * 0.5f;
+            Quaternion r = prim.WorldRotation;
+            Vector3 ax = new Vector3(half.X, 0f, 0f) * r;
+            Vector3 ay = new Vector3(0f, half.Y, 0f) * r;
+            Vector3 az = new Vector3(0f, 0f, half.Z) * r;
+            Vector3 e = new Vector3(
+                Math.Abs(ax.X) + Math.Abs(ay.X) + Math.Abs(az.X),
+                Math.Abs(ax.Y) + Math.Abs(ay.Y) + Math.Abs(az.Y),
+                Math.Abs(ax.Z) + Math.Abs(ay.Z) + Math.Abs(az.Z));
+            Vector3 c = prim.WorldPosition;
+            min = c - e;
+            max = c + e;
+        }
+
+        /// <summary>
+        /// Two boxes share a face: they meet (or are at most touch apart) on every axis and
+        /// overlap by more than touch on at least two, so bricks that only meet at an edge
+        /// or a corner are not welded.
+        /// </summary>
+        public static bool ShareAFace(Vector3 minA, Vector3 maxA, Vector3 minB, Vector3 maxB, float touch)
+        {
+            float ox = Math.Min(maxA.X, maxB.X) - Math.Max(minA.X, minB.X);
+            float oy = Math.Min(maxA.Y, maxB.Y) - Math.Max(minA.Y, minB.Y);
+            float oz = Math.Min(maxA.Z, maxB.Z) - Math.Max(minA.Z, minB.Z);
+            if (ox < -touch || oy < -touch || oz < -touch)
+                return false;
+            int wide = (ox > touch ? 1 : 0) + (oy > touch ? 1 : 0) + (oz > touch ? 1 : 0);
+            return wide >= 2;
+        }
+
         // A world anchor rolls by Sway (or Twist, if more).
         private static PhysXJointParams AtAnchor(PhysXJointParams p)
         {

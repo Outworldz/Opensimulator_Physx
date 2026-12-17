@@ -224,6 +224,52 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             return made;
         }
 
+        /// <summary>
+        /// Weld prims into one breakable piece (a wall, a pillar): every two of them that share
+        /// a face get a rigid joint, and with anchorGround the lowest ones are fixed to the world.
+        /// Only PHYSX_BREAK_FORCE and PHYSX_BREAK_TORQUE (and PHYSX_DAMPING) count in parms; a
+        /// hit harder than that snaps joints and knocks chunks loose. Each prim must be its own
+        /// object (not linked); weld them laid out non-physical, then physxSetPhysical.
+        /// Returns how many joints were made, or a PHYSX_ERR_ value (then none are made).
+        /// </summary>
+        [ScriptInvocation]
+        public int physxWeld(UUID hostID, UUID scriptID, object[] keys, int anchorGround, object[] parms)
+        {
+            if (!ReadParams(parms, out PhysXJointParams p) || keys == null || keys.Length < 1
+                || keys.Length > PhysXJointSet.MaxWeld)
+                return PHYSX_ERR_BAD_PARAMS;
+            var parts = new List<SceneObjectPart>();
+            var prims = new List<PhysXPrim>();
+            var index = new Dictionary<PhysXPrim, int>();
+            foreach (object k in keys)
+            {
+                if (!TryKey(k, out UUID id))
+                    return PHYSX_ERR_BAD_PARAMS;
+                int err = Find(hostID, id, out SceneObjectPart part, out PhysXPrim prim);
+                if (err != 0)
+                    return err;
+                if (index.ContainsKey(prim))
+                    continue;
+                index[prim] = prims.Count;
+                parts.Add(part);
+                prims.Add(prim);
+            }
+
+            List<PhysXJoint> made;
+            lock (m_physics.SimLock)
+            {
+                made = m_physics.Joints.Weld(prims, p, anchorGround != 0);
+                foreach (PhysXJoint joint in made)
+                {
+                    SceneObjectPart self = parts[index[joint.A]];
+                    Save(self, joint.B == null ? WorldKey : parts[index[joint.B]].UUID.ToString(), joint);
+                }
+            }
+            m_log.InfoFormat("[PHYSX] {0}: welded {1} prims with {2} joints (break force {3} N, torque {4} N m)",
+                m_physics.PhysicsSceneName, prims.Count, made.Count, p.BreakForce, p.BreakTorque);
+            return made.Count;
+        }
+
         private int AnchorEdge(SceneObjectPart part, PhysXPrim end, PhysXPrim neighbour, PhysXJointParams p)
         {
             PhysXJoint joint = m_physics.Joints.AnchorOuterEdge(end, neighbour, p);

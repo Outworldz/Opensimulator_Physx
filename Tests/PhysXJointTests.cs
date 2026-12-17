@@ -498,5 +498,127 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             RunFor(m_physics, 3000);
             Assert.AreEqual(sagged, loaded[Planks / 2].Position.Z, 0.15f, "the restored bridge hangs where it was, no jump, no fall");
         }
+
+        #region Breakable (welded) walls
+
+        // A wall of 4 x 3 bricks 0.5 x 0.25 x 0.25 m standing on the ground along X at y = 128.
+        private const int WallCols = 4, WallRows = 3;
+        private static Vector3 BrickSize { get { return new Vector3(0.5f, 0.25f, 0.25f); } }
+        private const float BrickGap = 0.005f;
+        private const float WallX = 120f, WallY = 128f;
+
+        private List<PhysXPrim> Wall(uint firstId)
+        {
+            var bricks = new List<PhysXPrim>();
+            for (int r = 0; r < WallRows; r++)
+                for (int c = 0; c < WallCols; c++)
+                {
+                    Vector3 pos = new Vector3(WallX + c * (BrickSize.X + BrickGap), WallY,
+                        Ground + BrickSize.Z * 0.5f + BrickGap + r * (BrickSize.Z + BrickGap));
+                    bricks.Add(Box("brick/" + r + "/" + c, pos, BrickSize, Quaternion.Identity, true, firstId++));
+                }
+            return bricks;
+        }
+
+        private static PhysXJointParams WeldParams(float breakForce)
+        {
+            PhysXJointParams p = PhysXJointParams.Default;
+            p.BreakForce = breakForce;
+            p.BreakTorque = breakForce * 0.25f;
+            return p;
+        }
+
+        /// <summary>Fire a heavy block at the middle of the wall from the -Y side.</summary>
+        private PhysXPrim Throw(float speed, uint id)
+        {
+            float midX = WallX + (WallCols - 1) * 0.5f * (BrickSize.X + BrickGap);
+            float midZ = Ground + WallRows * 0.5f * (BrickSize.Z + BrickGap);
+            PhysXPrim ball = Box("ball", new Vector3(midX, WallY - 1.5f, midZ), new Vector3(0.4f, 0.4f, 0.4f),
+                Quaternion.Identity, true, id);
+            ball.Density = 5000f;       // 320 kg
+            RunFor(m_physics, 40);
+            ball.Velocity = new Vector3(0f, speed, 0f);
+            return ball;
+        }
+
+        private static float MostMoved(List<PhysXPrim> bricks, List<Vector3> start)
+        {
+            float most = 0f;
+            for (int i = 0; i < bricks.Count; i++)
+                most = Math.Max(most, Vector3.Distance(bricks[i].Position, start[i]));
+            return most;
+        }
+
+        [Test]
+        public void BricksShareAFaceOnlyWhenTheyReallyTouch()
+        {
+            Vector3 a0 = new Vector3(0f, 0f, 0f), a1 = new Vector3(0.5f, 0.25f, 0.25f);
+            Assert.IsTrue(PhysXJointSet.ShareAFace(a0, a1, new Vector3(0.505f, 0f, 0f), new Vector3(1.005f, 0.25f, 0.25f), 0.05f),
+                "side by side, 5 mm apart");
+            Assert.IsTrue(PhysXJointSet.ShareAFace(a0, a1, new Vector3(0.25f, 0f, 0.255f), new Vector3(0.75f, 0.25f, 0.505f), 0.05f),
+                "half a brick over, on top");
+            Assert.IsFalse(PhysXJointSet.ShareAFace(a0, a1, new Vector3(0.505f, 0f, 0.255f), new Vector3(1.005f, 0.25f, 0.505f), 0.05f),
+                "only the corner edge meets");
+            Assert.IsFalse(PhysXJointSet.ShareAFace(a0, a1, new Vector3(0.6f, 0f, 0f), new Vector3(1.1f, 0.25f, 0.25f), 0.05f),
+                "10 cm apart");
+        }
+
+        [Test]
+        public void WeldedWallStandsAndHoldsItsShape()
+        {
+            List<PhysXPrim> bricks = Wall(7400);
+            List<PhysXJoint> joints = m_physics.Joints.Weld(bricks, WeldParams(20000f), true);
+            // 3 rows of 3 side joints, 2 x 4 joints between rows, 4 anchors under the bottom row.
+            Assert.AreEqual(WallRows * (WallCols - 1) + (WallRows - 1) * WallCols + WallCols, joints.Count);
+            var start = bricks.ConvertAll(b => b.Position);
+            int broke = 0;
+            m_physics.Joints.OnBroken = j => broke++;
+
+            RunFor(m_physics, 3000);
+            Assert.AreEqual(0, broke, "no joint breaks under the wall's own weight");
+            Assert.Less(MostMoved(bricks, start), 0.03f, "no brick sags or slides");
+        }
+
+        [Test]
+        public void GentleBumpLeavesAWeldedWallStanding()
+        {
+            List<PhysXPrim> bricks = Wall(7500);
+            m_physics.Joints.Weld(bricks, WeldParams(20000f), true);
+            var start = bricks.ConvertAll(b => b.Position);
+            int broke = 0;
+            m_physics.Joints.OnBroken = j => broke++;
+
+            Throw(1f, 7550);
+            RunFor(m_physics, 2500);
+            Assert.AreEqual(0, broke, "a 1 m/s bump breaks nothing");
+            Assert.Less(MostMoved(bricks, start), 0.05f, "the wall is not pushed over");
+        }
+
+        [Test]
+        public void HardHitKnocksBricksOutOfAWeldedWall()
+        {
+            List<PhysXPrim> bricks = Wall(7600);
+            m_physics.Joints.Weld(bricks, WeldParams(20000f), true);
+            var start = bricks.ConvertAll(b => b.Position);
+            int broke = 0;
+            m_physics.Joints.OnBroken = j => broke++;
+
+            Throw(25f, 7650);
+            RunFor(m_physics, 2500);
+            Assert.Greater(broke, 0, "joints snap");
+            Assert.Greater(MostMoved(bricks, start), 0.5f, "bricks fly out of the wall");
+        }
+
+        [Test]
+        public void WeldTakesNoMoreThanItsLimit()
+        {
+            var many = new List<PhysXPrim>();
+            for (int i = 0; i <= PhysXJointSet.MaxWeld; i++)
+                many.Add(Box("tiny/" + i, new Vector3(10f + (i % 20) * 0.3f, 10f + (i / 20) * 0.3f, 40f),
+                    new Vector3(0.25f, 0.25f, 0.25f), Quaternion.Identity, false, (uint)(8000 + i)));
+            Assert.AreEqual(0, m_physics.Joints.Weld(many, WeldParams(1000f), false).Count);
+        }
+
+        #endregion
     }
 }
