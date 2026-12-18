@@ -564,9 +564,11 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                         continue;
                     if (group.IsAttachment)
                         continue;
-                    foreach (KeyValuePair<string, OSD> kv in new List<KeyValuePair<string, OSD>>((IEnumerable<KeyValuePair<string, OSD>>)store))
+                    // Snapshot the keys: libomv's OSDMap.CopyTo throws NotImplemented,
+                    // so new List<KeyValuePair>(store) failed and no saved joint came back.
+                    foreach (string key in new List<string>(store.Keys))
                     {
-                        if (kv.Value is not OSDMap entry)
+                        if (store[key] is not OSDMap entry)
                             continue;
                         if (entry["self"].AsUUID() != part.UUID)
                         {
@@ -574,7 +576,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                             part.DynAttrs.RemoveStore(Namespace, StoreName);
                             break;
                         }
-                        m_pending.Add((part, kv.Key, entry));
+                        m_pending.Add((part, key, entry));
                     }
                 }
 
