@@ -614,6 +614,82 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 from.Enqueue(loose);
             }
             m_log.DebugFormat("[PHYSX] {0}: settled {1} joints, {2} bodies placed", m_scene.PhysicsSceneName, chain.Count, moved);
+            m_watchStart = -1.0;    // watch the chains for a minute from the next step
+        }
+
+        // Diagnostics after a restore (2026-12-21: restored bridges still flew apart a few seconds after
+        // the restart). Twice a second for WatchSeconds: the fastest jointed body and the widest joint gap.
+        private const double WatchSeconds = 60.0;
+        private const double WatchInterval = 0.5;
+        private double m_watchStart = double.NaN;
+        private double m_nextWatch;
+
+        private void WatchTick(double now)
+        {
+            if (double.IsNaN(m_watchStart))
+                return;
+            if (m_watchStart < 0.0)
+            {
+                m_watchStart = now;
+                m_nextWatch = now;
+            }
+            if (now < m_nextWatch)
+                return;
+            m_nextWatch = now + WatchInterval;
+            if (now - m_watchStart > WatchSeconds)
+            {
+                m_watchStart = double.NaN;
+                m_log.InfoFormat("[PHYSX] {0}: watch done", m_scene.PhysicsSceneName);
+                return;
+            }
+
+            PhysXPrim fastest = null;
+            Vector3 fastestV = Vector3.Zero;
+            float fastestSpeed = -1f;
+            PhysXJoint widest = null;
+            float widestGap = -1f;
+            int live = 0;
+            foreach (PhysXJoint joint in m_joints.Values)
+            {
+                if (!joint.Live)
+                    continue;
+                live++;
+                PhysXPrim ra = joint.A.Root;
+                InActor(joint.A, joint.PosA, joint.RotA, out Vector3 pa, out _);
+                Vector3 endA = ra.WorldPosition + pa * ra.WorldRotation;
+                Vector3 endB = joint.PosB;
+                if (joint.B != null)
+                {
+                    PhysXPrim rb = joint.B.Root;
+                    InActor(joint.B, joint.PosB, joint.RotB, out Vector3 pb, out _);
+                    endB = rb.WorldPosition + pb * rb.WorldRotation;
+                }
+                float gap = Vector3.Distance(endA, endB);
+                if (!(gap <= widestGap))
+                {
+                    widestGap = gap;
+                    widest = joint;
+                }
+                foreach (PhysXPrim r in new[] { ra, joint.B?.Root })
+                {
+                    if (r == null || !r.IsDynamic || r.Actor == IntPtr.Zero)
+                        continue;
+                    Vector3 v = m_api.GetBodyLinearVelocity(r.Actor);
+                    float sp = v.Length();
+                    if (!(sp <= fastestSpeed))
+                    {
+                        fastestSpeed = sp;
+                        fastestV = v;
+                        fastest = r;
+                    }
+                }
+            }
+            if (live == 0)
+                return;
+            m_log.InfoFormat("[PHYSX] {0}: watch +{1:F1}s, {2} live joints: fastest {3} {4:F2} m/s {5} at {6}, mass {7:F1} kg; widest gap {8:F3} m, joint {9} {10} - {11}",
+                m_scene.PhysicsSceneName, now - m_watchStart, live,
+                fastest?.Name ?? "-", fastestSpeed, fastestV, fastest?.WorldPosition, fastest?.Mass ?? 0f,
+                widestGap, widest?.Id, widest?.A.Name, widest?.B == null ? "world" : widest.B.Name);
         }
 
         // Place the body carrying `prim` so its joint frame (pos, rot in prim's frame) meets `other`'s.
@@ -698,6 +774,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         /// </summary>
         internal void ApplyWind(float scale, double now)
         {
+            WatchTick(now);
             if (WindAt == null || scale <= 0f || m_joints.Count == 0)
                 return;
 
