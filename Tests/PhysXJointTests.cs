@@ -502,6 +502,74 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             Assert.AreEqual(sagged, loaded[Planks / 2].Position.Z, 0.15f, "the restored bridge hangs where it was, no jump, no fall");
         }
 
+        [Test]
+        public void SettlePutsASwingingBridgeBackInItsBuiltShape()
+        {
+            // DreamLink Sandbox, 2026-12-21: each plank was saved at its own moment while the bridge swung,
+            // moving, so on a restart the joints no longer met and every bridge flew off the region.
+            List<PhysXPrim> planks = Bridge(Params(30f, 0f, 0.05f), 50f);
+            var saved = new List<(int a, int b, OSDMap entry)>();
+            var ids = new List<UUID>();
+            foreach (PhysXPrim plank in planks)
+                ids.Add(UUID.Random());
+            foreach (PhysXPrim plank in planks)
+                foreach (PhysXJoint joint in m_physics.Joints.On(plank))
+                    if (joint.A == plank)
+                    {
+                        int a = planks.IndexOf(joint.A);
+                        int b = joint.B == null ? -1 : planks.IndexOf(joint.B);
+                        saved.Add((a, b, PhysXJointScript.ToEntry(ids[a], b < 0 ? UUID.Zero : ids[b], joint)));
+                    }
+
+            m_physics.Dispose();
+            m_physics = MakeScene(null);
+            var rand = new Random(7);
+            var loaded = new List<PhysXPrim>();
+            for (int i = 0; i < Planks; i++)
+            {
+                Vector3 off = new Vector3((float)rand.NextDouble() - 0.5f, (float)rand.NextDouble() - 0.5f, (float)rand.NextDouble() - 0.5f) * 0.8f;
+                Quaternion tilt = Quaternion.CreateFromEulers((float)rand.NextDouble() * 0.6f, (float)rand.NextDouble() * 0.6f, 0f);
+                PhysXPrim p = Box("plank/" + i, new Vector3(BridgeX + i * Spacing, BridgeY, BridgeZ) + off, PlankSize, tilt, true, (uint)(7600 + i));
+                p.Density = 50f;
+                p.Velocity = new Vector3(0f, 3f, -2f);      // saved while it swung
+                loaded.Add(p);
+            }
+            var restored = new List<PhysXJoint>();
+            foreach ((int a, int b, OSDMap entry) in saved)
+                restored.Add(m_physics.Joints.Restore(PhysXJointScript.FromEntry(entry, loaded[a], b < 0 ? null : loaded[b])));
+            m_physics.Joints.Settle(restored);
+
+            for (int i = 0; i < Planks; i++)
+            {
+                Vector3 built = new Vector3(BridgeX + i * Spacing, BridgeY, BridgeZ);
+                Assert.Less(Vector3.Distance(built, loaded[i].Position), 0.01f, "plank " + i + " back where it was joined");
+                Assert.AreEqual(Vector3.Zero, loaded[i].Velocity, "plank " + i + " at rest");
+            }
+
+            RunFor(m_physics, 3000);
+            for (int i = 0; i < Planks; i++)
+            {
+                Vector3 built = new Vector3(BridgeX + i * Spacing, BridgeY, BridgeZ);
+                Assert.Less(Vector3.Distance(built, loaded[i].Position), 1.5f, "plank " + i + " hangs in the bridge, not thrown off");
+            }
+        }
+
+        [Test]
+        public void BreakAllLetsOneBodyGoWithoutTheChain()
+        {
+            // A rope link that falls out of the world is made non-physical far away; its joints must not
+            // be remade on that still body, or it drags the whole chain after it.
+            List<PhysXPrim> planks = Bridge(Params(30f, 0f, 0.05f));
+            int before = m_physics.Joints.Count;
+            var broken = new List<PhysXJoint>();
+            m_physics.Joints.OnBroken = j => broken.Add(j);
+            Assert.AreEqual(2, m_physics.Joints.BreakAll(planks[4], "test"));
+            Assert.AreEqual(before - 2, m_physics.Joints.Count);
+            Assert.AreEqual(2, broken.Count, "each is reported broken, so the script module forgets it");
+            Assert.AreEqual(0, m_physics.Joints.On(planks[4]).Count);
+            Assert.AreEqual(1, m_physics.Joints.On(planks[3]).Count, "plank 3 keeps its joint to plank 2");
+        }
+
         #region Breakable (welded) walls
 
         // A wall of 4 x 3 bricks 0.5 x 0.25 x 0.25 m standing on the ground along X at y = 128.

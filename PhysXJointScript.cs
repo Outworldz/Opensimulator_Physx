@@ -581,6 +581,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 }
 
                 // Anything pending whose prims are now both here.
+                List<PhysXJoint> restored = new List<PhysXJoint>();
                 for (int i = m_pending.Count - 1; i >= 0; i--)
                 {
                     (SceneObjectPart part, string key, OSDMap entry) = m_pending[i];
@@ -606,7 +607,12 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                     PhysXJoint joint = FromEntry(entry, a, b);
                     m_physics.Joints.Restore(joint);
                     m_saved[joint.Id] = (part.UUID, key);
+                    restored.Add(joint);
                 }
+                // Back in the shape they were joined in, at rest: saved as they swung, the ends no
+                // longer met, and every bridge and rope in DreamLink Sandbox flew apart on a restart.
+                if (restored.Count > 0)
+                    m_physics.Joints.Settle(restored);
             }
         }
 

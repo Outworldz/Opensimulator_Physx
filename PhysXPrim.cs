@@ -385,6 +385,28 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             m_localRot = inverse * worldRot;
         }
 
+        /// <summary>
+        /// Put a dynamic root at a pose and stop it dead (joints coming back after a restart).
+        /// Under the scene lock.
+        /// </summary>
+        internal void PlaceAtRest(Vector3 pos, Quaternion rot)
+        {
+            if (m_parent != null || !pos.IsFinite() || !IsFinite(rot))
+                return;
+            m_position = pos;
+            m_orientation = rot;
+            m_velocity = Vector3.Zero;
+            m_rotationalVelocity = Vector3.Zero;
+            m_acceleration = Vector3.Zero;
+            if (m_actor == IntPtr.Zero || !m_isDynamic)
+                return;
+            m_api.SetActorPose(m_actor, m_position, m_orientation);
+            m_api.SetBodyLinearVelocity(m_actor, Vector3.Zero);
+            m_api.SetBodyAngularVelocity(m_actor, Vector3.Zero);
+            m_zeroFlag = false;
+            base.RequestPhysicsterseUpdate();
+        }
+
         internal Vector3 WorldPosition
         {
             get { return m_parent == null ? m_position : m_parent.m_position + m_localPos * m_parent.m_orientation; }
@@ -756,6 +778,9 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 m_api.SetBodyAngularVelocity(m_actor, Vector3.Zero);
                 m_api.SetActorPose(m_actor, m_position, m_orientation);
                 m_zeroFlag = true;
+                // Its joints go first. The scene makes it non-physical next, and a joint remade on
+                // that still body, kilometres away, threw the rest of the chain after it (2026-12-21).
+                m_scene.Joints?.BreakAll(this, "went out of bounds");
                 base.RequestPhysicsterseUpdate();
                 base.RaiseOutOfBounds(m_position);
                 return;

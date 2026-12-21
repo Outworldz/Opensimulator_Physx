@@ -497,6 +497,147 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             }
         }
 
+        /// <summary>Break every joint on a body (its root's linkset), as if it had snapped.</summary>
+        public int BreakAll(PhysXPrim prim, string why)
+        {
+            if (m_joints.Count == 0)
+                return 0;
+            PhysXPrim root = prim.Root;
+            List<PhysXJoint> gone = new List<PhysXJoint>();
+            foreach (PhysXJoint joint in m_joints.Values)
+                if (joint.A.Root == root || (joint.B != null && joint.B.Root == root))
+                    gone.Add(joint);
+            foreach (PhysXJoint joint in gone)
+            {
+                Unmake(joint);
+                joint.Broken = true;
+                m_joints.Remove(joint.Id);
+                m_log.InfoFormat("[PHYSX] {0}: joint {1} between {2} and {3} broke: {4} {5}", m_scene.PhysicsSceneName, joint.Id,
+                    joint.A.Name, joint.B == null ? "the world" : joint.B.Name, prim.Name, why);
+                OnBroken?.Invoke(joint);
+            }
+            return gone.Count;
+        }
+
+        /// <summary>
+        /// Joints just came back from storage (a region start, say). Each prim was saved at its own
+        /// moment while the chain swung, so the ends no longer meet, and the solver snapped them
+        /// together so hard that bridges and ropes flew off the region. Put every chain touched by
+        /// these joints back in the shape it was joined in, at rest: from its world anchors (or a
+        /// still end) outwards, each moving body is placed so its joint meets the one before.
+        /// </summary>
+        public void Settle(IEnumerable<PhysXJoint> restored)
+        {
+            // Every root linked to the restored joints, and the joints between them.
+            HashSet<PhysXPrim> roots = new HashSet<PhysXPrim>();
+            Queue<PhysXPrim> grow = new Queue<PhysXPrim>();
+            foreach (PhysXJoint joint in restored)
+            {
+                if (joint == null || joint.Broken)
+                    continue;
+                if (roots.Add(joint.A.Root)) grow.Enqueue(joint.A.Root);
+                if (joint.B != null && roots.Add(joint.B.Root)) grow.Enqueue(joint.B.Root);
+            }
+            if (roots.Count == 0)
+                return;
+            List<PhysXJoint> chain = new List<PhysXJoint>();
+            HashSet<int> seen = new HashSet<int>();
+            while (grow.Count > 0)
+            {
+                PhysXPrim root = grow.Dequeue();
+                foreach (PhysXJoint joint in m_joints.Values)
+                {
+                    if (joint.A.Root != root && (joint.B == null || joint.B.Root != root))
+                        continue;
+                    if (!seen.Add(joint.Id))
+                        continue;
+                    chain.Add(joint);
+                    if (roots.Add(joint.A.Root)) grow.Enqueue(joint.A.Root);
+                    if (joint.B != null && roots.Add(joint.B.Root)) grow.Enqueue(joint.B.Root);
+                }
+            }
+
+            // Still bodies stay put; world anchors place their bodies first.
+            HashSet<PhysXPrim> placed = new HashSet<PhysXPrim>();
+            Queue<PhysXPrim> from = new Queue<PhysXPrim>();
+            foreach (PhysXPrim root in roots)
+                if (!root.IsDynamic)
+                {
+                    placed.Add(root);
+                    from.Enqueue(root);
+                }
+            foreach (PhysXJoint joint in chain)
+            {
+                PhysXPrim a = joint.A.Root;
+                if (joint.B != null || placed.Contains(a))
+                    continue;
+                PlaceToMeet(joint.A, joint.PosA, joint.RotA, joint.PosB, joint.RotB);
+                placed.Add(a);
+                from.Enqueue(a);
+            }
+
+            int moved = 0;
+            while (true)
+            {
+                while (from.Count > 0)
+                {
+                    PhysXPrim done = from.Dequeue();
+                    foreach (PhysXJoint joint in chain)
+                    {
+                        if (joint.B == null)
+                            continue;
+                        PhysXPrim a = joint.A.Root, b = joint.B.Root;
+                        if (a == done && !placed.Contains(b))
+                        {
+                            Meet(joint.B, joint.PosB, joint.RotB, joint.A, joint.PosA, joint.RotA);
+                            placed.Add(b);
+                            from.Enqueue(b);
+                            moved++;
+                        }
+                        else if (b == done && !placed.Contains(a))
+                        {
+                            Meet(joint.A, joint.PosA, joint.RotA, joint.B, joint.PosB, joint.RotB);
+                            placed.Add(a);
+                            from.Enqueue(a);
+                            moved++;
+                        }
+                    }
+                }
+                // A chain with no anchor and no still end: it stays where it is, at rest.
+                PhysXPrim loose = null;
+                foreach (PhysXPrim root in roots)
+                    if (!placed.Contains(root)) { loose = root; break; }
+                if (loose == null)
+                    break;
+                loose.PlaceAtRest(loose.WorldPosition, loose.WorldRotation);
+                placed.Add(loose);
+                from.Enqueue(loose);
+            }
+            m_log.DebugFormat("[PHYSX] {0}: settled {1} joints, {2} bodies placed", m_scene.PhysicsSceneName, chain.Count, moved);
+        }
+
+        // Place the body carrying `prim` so its joint frame (pos, rot in prim's frame) meets `other`'s.
+        private static void Meet(PhysXPrim prim, Vector3 pos, Quaternion rot, PhysXPrim other, Vector3 otherPos, Quaternion otherRot)
+        {
+            InActor(other, otherPos, otherRot, out Vector3 ap, out Quaternion ar);
+            PhysXPrim otherRoot = other.Root;
+            Vector3 point = otherRoot.WorldPosition + ap * otherRoot.WorldRotation;
+            Quaternion frame = otherRoot.WorldRotation * ar;
+            PlaceToMeet(prim, pos, rot, point, frame);
+        }
+
+        // Place the body carrying `prim` so its joint frame (pos, rot in prim's frame) sits at a world pose.
+        private static void PlaceToMeet(PhysXPrim prim, Vector3 pos, Quaternion rot, Vector3 point, Quaternion frame)
+        {
+            PhysXPrim root = prim.Root;
+            if (!root.IsDynamic)
+                return;
+            InActor(prim, pos, rot, out Vector3 ap, out Quaternion ar);
+            Quaternion rootRot = Quaternion.Normalize(frame * Quaternion.Inverse(ar));
+            Vector3 rootPos = point - ap * rootRot;
+            root.PlaceAtRest(rootPos, rootRot);
+        }
+
         public void GetForce(PhysXJoint joint, out Vector3 force, out Vector3 torque)
         {
             force = Vector3.Zero;
