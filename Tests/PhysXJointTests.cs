@@ -444,9 +444,9 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
         }
 
         /// <summary>Fred's rope: half-metre links 0.95 m apart, the planks' HANG settings (swing 10, sway 30).</summary>
-        private List<PhysXPrim> Rope(float density)
+        private List<PhysXPrim> Rope(float density, float swingDeg = 10f, float length = 0.57f)
         {
-            var size = new Vector3(0.57f, 0.1f, 0.135f);
+            var size = new Vector3(length, 0.1f, 0.135f);
             var links = new List<PhysXPrim>();
             for (int i = 0; i < 20; i++)
             {
@@ -454,7 +454,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
                     Quaternion.Identity, true, (uint)(7200 + i)));
                 links[i].Density = density;
             }
-            PhysXJointParams p = Params(10f, 10f, 0.05f);
+            PhysXJointParams p = Params(swingDeg, 10f, 0.05f);
             p.Sway = 30f * MathF.PI / 180f;
             for (int i = 0; i + 1 < links.Count; i++)
                 Assert.IsNotNull(m_physics.Joints.Join(links[i], links[i + 1], p));
@@ -467,6 +467,38 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
         {
             Vector3 x = Vector3.UnitX * prim.Orientation;
             return MathF.Asin(Math.Clamp(Math.Abs(x.Z), 0f, 1f)) * 180f / MathF.PI;
+        }
+
+        // DreamLink Sandbox 2026-12-22 01:37: both ropes (density 600, swing 45, 0.57 m physics box, links
+        // 0.95 m apart) blew up in a gust at JointWindScale 50, gusts 100: 74 -> 523 m/s, joints 23 m open.
+        [TestCase(0.57f, Explicit = true, Reason = "the live rope's short box: joints 0.19 m past its ends")]
+        [TestCase(0.90f)]
+        public void HeavyRopeHoldsThroughGusts(float length)
+        {
+            m_physics.Dispose();
+            m_physics = MakeScene(c => c.Set("JointWindScale", 50f));
+            List<PhysXPrim> links = Rope(600f * 0.57f / length, 45f, length);   // same mass per link
+            PhysXJoint broke = null;
+            m_physics.Joints.OnBroken = j => broke = j;
+            m_physics.Joints.GustLevel = () => 100f;
+            float fastest = 0f, widest = 0f;
+            for (int s = 0; s < 30; s++)
+            {
+                m_physics.Joints.WindAt = s % 5 == 0 ? (q => new Vector3(4f, 15f, 0f)) : (q => new Vector3(1f, 5f, 0f));
+                for (int t = 0; t < 1000; t += 80)
+                {
+                    Thread.Sleep(80);
+                    m_physics.Simulate(0.08f);
+                    foreach (PhysXPrim link in links)
+                        fastest = Math.Max(fastest, link.Velocity.Length());
+                    for (int i = 0; i + 1 < links.Count; i++)
+                        widest = Math.Max(widest, (links[i + 1].Position - links[i].Position).Length() - 0.95f);
+                }
+            }
+            TestContext.WriteLine("box {0:F2}: fastest {1:F1} m/s, widest stretch {2:F2} m", length, fastest, widest);
+            Assert.IsNull(broke, "no joint breaks");
+            Assert.Less(fastest, 30f, "no link is flung");
+            Assert.Less(widest, 0.5f, "no joint is pulled apart");
         }
 
         [Test]
