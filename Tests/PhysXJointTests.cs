@@ -394,6 +394,51 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
                 Assert.Less((planks[i].Position - rest[i]).Length(), 3f, "plank " + i + " stays near its spot");
         }
 
+        [Test]
+        public void LightRopeInAStrongGustyWindStaysInPlace()
+        {
+            // DreamLink Sandbox 2026-12-21: JointWindScale 50, wind strength 5, gusts 100. The rope's
+            // 0.8 kg links started jerking, then flew off the region and knocked the bridges away.
+            m_physics.Dispose();
+            m_physics = MakeScene(c => c.Set("JointWindScale", 50f));
+            var size = new Vector3(0.57f, 0.1f, 0.135f);
+            var links = new List<PhysXPrim>();
+            for (int i = 0; i < 20; i++)
+            {
+                links.Add(Box("rope/" + i, new Vector3(BridgeX + i * 0.6f, BridgeY, BridgeZ), size,
+                    Quaternion.Identity, true, (uint)(7100 + i)));
+                links[i].Density = 100f;
+            }
+            PhysXJointParams p = Params(30f, 10f, 0.02f);
+            for (int i = 0; i + 1 < links.Count; i++)
+                Assert.IsNotNull(m_physics.Joints.Join(links[i], links[i + 1], p));
+            m_physics.Joints.Anchor(links[0], new Vector3(BridgeX - 0.3f, BridgeY, BridgeZ), p);
+            m_physics.Joints.Anchor(links[19], new Vector3(BridgeX + 19 * 0.6f + 0.3f, BridgeY, BridgeZ), p);
+            PhysXJoint broke = null;
+            m_physics.Joints.OnBroken = j => broke = j;
+            m_physics.Joints.GustLevel = () => 100f;
+
+            // A busy region: 4 physics steps per frame, so a frame-old velocity is 4 steps stale.
+            for (int s = 0; s < 20; s++)
+            {
+                m_physics.Joints.WindAt = s % 5 == 0 ? (q => new Vector3(3f, 12f, 0f)) : (q => new Vector3(1f, 4f, 0f));
+                for (int t = 0; t < 1000; t += 80)
+                {
+                    Thread.Sleep(80);
+                    m_physics.Simulate(0.08f);
+                }
+            }
+
+            Assert.IsNull(broke, "no joint breaks");
+            for (int i = 0; i < links.Count; i++)
+            {
+                Vector3 pos = links[i].Position;
+                Assert.IsTrue(pos.IsFinite(), "link " + i + " position is finite");
+                Assert.Less(Math.Abs(pos.Y - BridgeY), 15f, "link " + i + " stays near the rope line");
+                Assert.Greater(pos.Z, Ground - 1f, "link " + i + " did not fall through");
+            }
+        }
+
         /// <summary>A plank's mean height over a while: a hanging bridge bobs a couple of centimetres.</summary>
         private float MeanZ(PhysXPrim prim, int milliseconds)
         {

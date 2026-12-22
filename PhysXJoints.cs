@@ -772,7 +772,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         /// wind is sampled twice a second. Only jointed bodies: a bridge, not every crate.
         /// now is a clock in seconds.
         /// </summary>
-        internal void ApplyWind(float scale, double now)
+        internal void ApplyWind(float scale, double now, float dt)
         {
             WatchTick(now);
             if (WindAt == null || scale <= 0f || m_joints.Count == 0)
@@ -791,16 +791,16 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             {
                 if (!joint.Live)
                     continue;
-                Blow(joint.A.Root, scale, now);
+                Blow(joint.A.Root, scale, now, dt);
                 if (joint.B != null)
-                    Blow(joint.B.Root, scale, now);
+                    Blow(joint.B.Root, scale, now, dt);
             }
         }
 
         // Bodies already pushed this step: one push per body, however many joints it has.
         private readonly HashSet<PhysXPrim> m_blown = new HashSet<PhysXPrim>();
 
-        private void Blow(PhysXPrim root, float scale, double now)
+        private void Blow(PhysXPrim root, float scale, double now, float dt)
         {
             if (!root.IsDynamic || root.Actor == IntPtr.Zero || !m_blown.Add(root))
                 return;
@@ -816,16 +816,26 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             if (m_gustLevel > 0f)
                 wind *= 1f + TurbulenceShare * (m_gustLevel / 100f) * Turbulence(now, root.WorldPosition);
 
-            Vector3 relative = wind - root.Velocity;
+            // The body's velocity now, not root.Velocity: that is copied once a frame
+            // (up to 5 steps old) and reads zero while the prim thinks it is at rest.
+            // A stale velocity keeps pushing a light rope link the same way and it
+            // swings harder every step until it flies off (DreamLink Sandbox 2026-12-21).
+            Vector3 relative = wind - m_api.GetBodyLinearVelocity(root.Actor);
             float speed = relative.Length();
-            if (speed < 0.01f)
+            if (speed < 0.01f || !float.IsFinite(speed))
                 return;
 
             // The box's area facing the wind, from the wind direction in the body's frame.
             Vector3 w = (relative / speed) * Quaternion.Inverse(root.WorldRotation);
             Vector3 size = root.Size;
             float area = Math.Abs(w.X) * size.Y * size.Z + Math.Abs(w.Y) * size.X * size.Z + Math.Abs(w.Z) * size.X * size.Y;
-            root.AddForceAtWorldPoint(relative * (AirDrag * scale * area * speed), root.WorldPosition);
+            float push = AirDrag * scale * area * speed;
+            // Drag can slow a body to the wind's speed, never past it: in one step the
+            // push may take away at most half of the speed difference. Without this a
+            // big JointWindScale on a light body overshoots and grows each step.
+            if (dt > 0f)
+                push = Math.Min(push, 0.5f * root.Mass / dt);
+            root.AddForceAtWorldPoint(relative * push, root.WorldPosition);
         }
 
         #endregion

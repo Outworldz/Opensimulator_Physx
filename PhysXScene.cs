@@ -932,7 +932,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                         m_characters[i].Step(m_fixedStep, m_gravity);
                     foreach (PhysXPrim prim in m_activePrims)
                         prim.PreStep(m_fixedStep, m_gravity);
-                    m_joints.ApplyWind(m_jointWindScale, now);
+                    m_joints.ApplyWind(m_jointWindScale, now, m_fixedStep);
 
                     m_api.Step(m_fixedStep);
                     m_stepTime -= m_fixedStep;
