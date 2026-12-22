@@ -290,6 +290,9 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             return wide >= 2;
         }
 
+        /// <summary>The least swing at a world anchor whose joints may bend at all: 60 degrees.</summary>
+        internal static readonly float AnchorSwing = 60f * MathF.PI / 180f;
+
         // A world anchor rolls by Sway (or Twist, if more).
         private static PhysXJointParams AtAnchor(PhysXJointParams p)
         {
@@ -417,7 +420,12 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 return;
             }
             PhysXJointParams p = joint.Params;
-            m_api.SetJointLimits(native, p.Slack, p.Swing, p.Twist, p.Stiffness, p.Damping);
+            // A world anchor's swing is measured from the line the chain was built along, usually level.
+            // A hanging rope's end links are its steepest, so a small swing (a rope with the planks' 10
+            // degrees) held them flat: the ends fought the limit, twitched, turned and came off first
+            // (DreamLink Sandbox 2026-12-22). An anchor that may bend at all may bend AnchorSwing.
+            float swing = joint.B == null && p.Swing > 0f ? Math.Max(p.Swing, AnchorSwing) : p.Swing;
+            m_api.SetJointLimits(native, p.Slack, swing, p.Twist, p.Stiffness, p.Damping);
             m_api.SetJointBreakForce(native, p.BreakForce, p.BreakTorque);
             joint.Native = native;
             joint.ActorA = actorA;
@@ -780,7 +788,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         // The wind may push a body with at most this many times its own weight. A plank of tens
         // of kg never comes near it; a 1 kg rope link at JointWindScale 50 would get 20+ times its
         // weight, more than its joints can hold, and the rope thrashes (DreamLink Sandbox 2026-12-22).
-        private const float MaxWindPerWeight = 3f;
+        private const float MaxWindPerWeight = 1.5f;
 
         /// <summary>
         /// Flutter between -1 and 1: three sines at 1.1, 1.9 and 2.7 Hz, their phases taken from the position so
@@ -804,6 +812,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         internal void ApplyWind(float scale, double now, float dt)
         {
             WatchTick(now);
+            ClampSpeeds();
             if (WindAt == null || scale <= 0f || m_joints.Count == 0)
                 return;
 
@@ -824,6 +833,33 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 if (joint.B != null)
                     Blow(joint.B.Root, scale, now, dt);
             }
+        }
+
+        /// <summary>The fastest a jointed body may move, m/s. Faster means the chain has gone wrong; a
+        /// viewer sent a rope link at hundreds of m/s crashed (2026-12-22).</summary>
+        internal const float MaxJointedSpeed = 50f;
+
+        private void ClampSpeeds()
+        {
+            m_blown.Clear();
+            foreach (PhysXJoint joint in m_joints.Values)
+            {
+                if (!joint.Live)
+                    continue;
+                Clamp(joint.A.Root);
+                if (joint.B != null)
+                    Clamp(joint.B.Root);
+            }
+        }
+
+        private void Clamp(PhysXPrim root)
+        {
+            if (!root.IsDynamic || root.Actor == IntPtr.Zero || !m_blown.Add(root))
+                return;
+            Vector3 v = m_api.GetBodyLinearVelocity(root.Actor);
+            float speed = v.Length();
+            if (speed > MaxJointedSpeed && float.IsFinite(speed))
+                m_api.SetBodyLinearVelocity(root.Actor, v * (MaxJointedSpeed / speed));
         }
 
         // Bodies already pushed this step: one push per body, however many joints it has.

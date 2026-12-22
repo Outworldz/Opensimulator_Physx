@@ -443,6 +443,57 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             }
         }
 
+        /// <summary>Fred's rope: half-metre links 0.95 m apart, the planks' HANG settings (swing 10, sway 30).</summary>
+        private List<PhysXPrim> Rope(float density)
+        {
+            var size = new Vector3(0.57f, 0.1f, 0.135f);
+            var links = new List<PhysXPrim>();
+            for (int i = 0; i < 20; i++)
+            {
+                links.Add(Box("rope/" + i, new Vector3(BridgeX + i * 0.95f, BridgeY, BridgeZ), size,
+                    Quaternion.Identity, true, (uint)(7200 + i)));
+                links[i].Density = density;
+            }
+            PhysXJointParams p = Params(10f, 10f, 0.05f);
+            p.Sway = 30f * MathF.PI / 180f;
+            for (int i = 0; i + 1 < links.Count; i++)
+                Assert.IsNotNull(m_physics.Joints.Join(links[i], links[i + 1], p));
+            m_physics.Joints.Anchor(links[0], new Vector3(BridgeX - 0.475f, BridgeY, BridgeZ), p);
+            m_physics.Joints.Anchor(links[19], new Vector3(BridgeX + 19 * 0.95f + 0.475f, BridgeY, BridgeZ), p);
+            return links;
+        }
+
+        private static float TiltDegrees(PhysXPrim prim)
+        {
+            Vector3 x = Vector3.UnitX * prim.Orientation;
+            return MathF.Asin(Math.Clamp(Math.Abs(x.Z), 0f, 1f)) * 180f / MathF.PI;
+        }
+
+        [Test]
+        public void RopeEndsHangSteepestAtTheirAnchors()
+        {
+            // 2026-12-22: the anchors kept the rope's 10 degree swing, measured from level, so the end
+            // links stayed nearly flat, fought the limit, twitched and came off first.
+            List<PhysXPrim> links = Rope(150f);
+            RunFor(m_physics, 8000);
+            float end = TiltDegrees(links[0]), next = TiltDegrees(links[2]), middle = TiltDegrees(links[10]);
+            TestContext.WriteLine("tilt end {0:F1}, link 2 {1:F1}, middle {2:F1}", end, next, middle);
+            Assert.Greater(end, 15f, "the end link hangs steeply");
+            Assert.Greater(end, next, "the end link is steeper than the next ones");
+            Assert.Less(middle, end, "the middle is flatter than the ends");
+        }
+
+        [Test]
+        public void AJointedBodyCannotGoFasterThanFiftyMetresASecond()
+        {
+            List<PhysXPrim> links = Rope(150f);
+            RunFor(m_physics, 500);
+            links[10].Velocity = new Vector3(0f, 400f, 0f);
+            RunFor(m_physics, 100);
+            foreach (PhysXPrim link in links)
+                Assert.LessOrEqual(link.Velocity.Length(), 60f, link.Name + " is held to about 50 m/s");
+        }
+
         /// <summary>A plank's mean height over a while: a hanging bridge bobs a couple of centimetres.</summary>
         private float MeanZ(PhysXPrim prim, int milliseconds)
         {
