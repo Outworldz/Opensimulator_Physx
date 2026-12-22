@@ -753,6 +753,11 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         // How much the flutter adds at gust level 100: the push swings 25% either way.
         private const float TurbulenceShare = 0.25f;
 
+        // The wind may push a body with at most this many times its own weight. A plank of tens
+        // of kg never comes near it; a 1 kg rope link at JointWindScale 50 would get 20+ times its
+        // weight, more than its joints can hold, and the rope thrashes (DreamLink Sandbox 2026-12-22).
+        private const float MaxWindPerWeight = 3f;
+
         /// <summary>
         /// Flutter between -1 and 1: three sines at 1.1, 1.9 and 2.7 Hz, their phases taken from the position so
         /// planks a few metres apart do not move in step.
@@ -835,6 +840,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             // big JointWindScale on a light body overshoots and grows each step.
             if (dt > 0f)
                 push = Math.Min(push, 0.5f * root.Mass / dt);
+            push = Math.Min(push, MaxWindPerWeight * 9.81f * root.Mass / speed);
             root.AddForceAtWorldPoint(relative * push, root.WorldPosition);
         }
 

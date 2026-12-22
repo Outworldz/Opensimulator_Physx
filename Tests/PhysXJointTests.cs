@@ -405,15 +405,15 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             var links = new List<PhysXPrim>();
             for (int i = 0; i < 20; i++)
             {
-                links.Add(Box("rope/" + i, new Vector3(BridgeX + i * 0.6f, BridgeY, BridgeZ), size,
+                links.Add(Box("rope/" + i, new Vector3(BridgeX + i * 0.93f, BridgeY, BridgeZ), size,
                     Quaternion.Identity, true, (uint)(7100 + i)));
-                links[i].Density = 100f;
+                links[i].Density = 150f;   // 1.2 kg, like the live rope
             }
             PhysXJointParams p = Params(30f, 10f, 0.02f);
             for (int i = 0; i + 1 < links.Count; i++)
                 Assert.IsNotNull(m_physics.Joints.Join(links[i], links[i + 1], p));
-            m_physics.Joints.Anchor(links[0], new Vector3(BridgeX - 0.3f, BridgeY, BridgeZ), p);
-            m_physics.Joints.Anchor(links[19], new Vector3(BridgeX + 19 * 0.6f + 0.3f, BridgeY, BridgeZ), p);
+            m_physics.Joints.Anchor(links[0], new Vector3(BridgeX - 0.465f, BridgeY, BridgeZ), p);
+            m_physics.Joints.Anchor(links[19], new Vector3(BridgeX + 19 * 0.93f + 0.465f, BridgeY, BridgeZ), p);
             PhysXJoint broke = null;
             m_physics.Joints.OnBroken = j => broke = j;
             m_physics.Joints.GustLevel = () => 100f;
@@ -421,7 +421,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             // A busy region: 4 physics steps per frame, so a frame-old velocity is 4 steps stale.
             for (int s = 0; s < 20; s++)
             {
-                m_physics.Joints.WindAt = s % 5 == 0 ? (q => new Vector3(3f, 12f, 0f)) : (q => new Vector3(1f, 4f, 0f));
+                m_physics.Joints.WindAt = s % 5 == 0 ? (q => new Vector3(4f, 15f, 0f)) : (q => new Vector3(1f, 5f, 0f));
                 for (int t = 0; t < 1000; t += 80)
                 {
                     Thread.Sleep(80);
@@ -430,6 +430,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             }
 
             Assert.IsNull(broke, "no joint breaks");
+            for (int i = 0; i + 1 < links.Count; i++)
+                Assert.Less((links[i + 1].Position - links[i].Position).Length(), 1.5f, "links " + i + " and " + (i + 1) + " stay joined");
             for (int i = 0; i < links.Count; i++)
             {
                 Vector3 pos = links[i].Position;
