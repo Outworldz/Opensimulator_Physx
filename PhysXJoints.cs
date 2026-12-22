@@ -719,7 +719,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 fastest?.Name ?? "-", fastestSpeed, fastestV, fastest?.WorldPosition, fastest?.Mass ?? 0f,
                 widestGap, widest?.Id, widest?.A.Name, widest?.B == null ? "world" : widest.B.Name, held.Count, heldNames);
             if (watching)
-                m_log.Info(line);
+                m_log.Debug(line);
             else
                 m_log.Warn(line);
         }
