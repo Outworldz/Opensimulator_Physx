@@ -501,6 +501,63 @@ namespace OpenSim.Region.PhysicsModule.PhysX.Tests
             Assert.Less(widest, 0.5f, "no joint is pulled apart");
         }
 
+        // Worst case (Fred 2026-12-22): Bridge wind 100, wind strength 5, gusts 100. The DreamLink Sandbox
+        // bridges: 20 planks 2.75 m apart, density 150, the planks' HANG (swing 10, twist 10, slack 0.05, sway 30).
+        [TestCase("A and B", 2.384575f, 1.4043503f, 0.16299054f)]
+        [TestCase("C", 2.5388412f, 0.5f, 0.14251706f)]
+        [TestCase("D", 2.1659012f, 1.4043503f, 0.16299054f)]
+        public void BridgeHoldsInTheWorstWind(string bridge, float length, float width, float thick)
+        {
+            m_physics.Dispose();
+            m_physics = MakeScene(c => c.Set("JointWindScale", 100f));
+            const int count = 20;
+            const float spacing = 2.75f;
+            float x0 = 60f, z = 40f;
+            var planks = new List<PhysXPrim>();
+            for (int i = 0; i < count; i++)
+            {
+                planks.Add(Box("plank " + bridge + "/" + i, new Vector3(x0 + i * spacing, BridgeY, z),
+                    new Vector3(length, width, thick), Quaternion.Identity, true, (uint)(7300 + i)));
+                planks[i].Density = 150f;
+            }
+            PhysXJointParams p = Params(10f, 10f, 0.05f);
+            p.Sway = 30f * MathF.PI / 180f;
+            for (int i = 0; i + 1 < count; i++)
+                Assert.IsNotNull(m_physics.Joints.Join(planks[i], planks[i + 1], p));
+            m_physics.Joints.Anchor(planks[0], new Vector3(x0 - spacing * 0.5f, BridgeY, z), p);
+            m_physics.Joints.Anchor(planks[count - 1], new Vector3(x0 + (count - 0.5f) * spacing, BridgeY, z), p);
+            PhysXJoint broke = null;
+            m_physics.Joints.OnBroken = j => broke = j;
+            RunFor(m_physics, 4000);                      // let it sag first
+
+            m_physics.Joints.GustLevel = () => 100f;
+            float fastest = 0f, widest = 0f, lowest = float.MaxValue;
+            for (int s = 0; s < 30; s++)
+            {
+                // strength 5 with gusts 100: steady ~4-5 m/s, gusts to ~15, from the side and a little along
+                m_physics.Joints.WindAt = s % 5 == 0 ? (q => new Vector3(4f, 15f, 0f)) : (q => new Vector3(1f, 5f, 0f));
+                for (int t = 0; t < 1000; t += 80)
+                {
+                    Thread.Sleep(80);                     // a busy region: 4 physics steps a frame
+                    m_physics.Simulate(0.08f);
+                    foreach (PhysXPrim plank in planks)
+                    {
+                        fastest = Math.Max(fastest, plank.Velocity.Length());
+                        lowest = Math.Min(lowest, plank.Position.Z);
+                    }
+                    for (int i = 0; i + 1 < count; i++)
+                        widest = Math.Max(widest, (planks[i + 1].Position - planks[i].Position).Length() - spacing);
+                }
+            }
+            TestContext.WriteLine("bridge {0}: {1:F1} kg planks, fastest {2:F1} m/s, widest stretch {3:F2} m, lowest {4:F1} m (built at {5})",
+                bridge, planks[0].Mass, fastest, widest, lowest, z);
+            Assert.IsNull(broke, "no joint breaks");
+            Assert.AreEqual(count + 1, m_physics.Joints.Count, "every joint is still there");
+            Assert.Less(fastest, 30f, "no plank is flung");
+            Assert.Less(widest, 0.5f, "no joint is pulled apart");
+            Assert.Greater(lowest, Ground + 1f, "the bridge stays up");
+        }
+
         [Test]
         public void RopeEndsHangSteepestAtTheirAnchors()
         {
