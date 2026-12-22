@@ -930,6 +930,8 @@ namespace OpenSim.Region.PhysicsModule.PhysX
 
         public override bool Grabbed { set { } }
 
+        internal bool IsSelected => m_selected;
+
         public override bool Selected
         {
             set

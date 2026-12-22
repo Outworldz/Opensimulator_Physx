@@ -26,6 +26,7 @@
  */
 
 using System;
+using System.Linq;
 using System.Collections.Generic;
 using System.Reflection;
 using log4net;
@@ -624,24 +625,34 @@ namespace OpenSim.Region.PhysicsModule.PhysX
         private double m_watchStart = double.NaN;
         private double m_nextWatch;
 
+        // Always on (2026-12-22: a rope "blew up" during a fresh build and the log had nothing): once a
+        // second, if a jointed body is faster than AlarmSpeed or a joint is pulled AlarmGap apart, one WARN
+        // line with the same facts as the watch, plus how many jointed bodies are held (selected or static).
+        private const double AlarmInterval = 1.0;
+        private const float AlarmSpeed = 20f;
+        private const float AlarmGap = 1f;
+        private double m_nextAlarm;
+
         private void WatchTick(double now)
         {
-            if (double.IsNaN(m_watchStart))
-                return;
-            if (m_watchStart < 0.0)
+            bool watching = !double.IsNaN(m_watchStart);
+            if (watching && m_watchStart < 0.0)
             {
                 m_watchStart = now;
                 m_nextWatch = now;
             }
-            if (now < m_nextWatch)
-                return;
-            m_nextWatch = now + WatchInterval;
-            if (now - m_watchStart > WatchSeconds)
+            if (watching && now - m_watchStart > WatchSeconds)
             {
                 m_watchStart = double.NaN;
                 m_log.InfoFormat("[PHYSX] {0}: watch done", m_scene.PhysicsSceneName);
-                return;
+                watching = false;
             }
+            if (watching ? now < m_nextWatch : now < m_nextAlarm)
+                return;
+            if (watching)
+                m_nextWatch = now + WatchInterval;
+            else
+                m_nextAlarm = now + AlarmInterval;
 
             PhysXPrim fastest = null;
             Vector3 fastestV = Vector3.Zero;
@@ -649,6 +660,7 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             PhysXJoint widest = null;
             float widestGap = -1f;
             int live = 0;
+            var held = new HashSet<PhysXPrim>();
             foreach (PhysXJoint joint in m_joints.Values)
             {
                 if (!joint.Live)
@@ -672,7 +684,11 @@ namespace OpenSim.Region.PhysicsModule.PhysX
                 }
                 foreach (PhysXPrim r in new[] { ra, joint.B?.Root })
                 {
-                    if (r == null || !r.IsDynamic || r.Actor == IntPtr.Zero)
+                    if (r == null)
+                        continue;
+                    if (r.IsSelected || !r.IsDynamic)
+                        held.Add(r);
+                    if (!r.IsDynamic || r.Actor == IntPtr.Zero)
                         continue;
                     Vector3 v = m_api.GetBodyLinearVelocity(r.Actor);
                     float sp = v.Length();
@@ -686,10 +702,18 @@ namespace OpenSim.Region.PhysicsModule.PhysX
             }
             if (live == 0)
                 return;
-            m_log.InfoFormat("[PHYSX] {0}: watch +{1:F1}s, {2} live joints: fastest {3} {4:F2} m/s {5} at {6}, mass {7:F1} kg; widest gap {8:F3} m, joint {9} {10} - {11}",
-                m_scene.PhysicsSceneName, now - m_watchStart, live,
+            if (!watching && fastestSpeed <= AlarmSpeed && widestGap <= AlarmGap)
+                return;
+
+            string heldNames = held.Count == 0 ? "none" : string.Join(", ", held.Take(3).Select(h => h.Name + (h.IsSelected ? " (selected)" : " (static)"))) + (held.Count > 3 ? ", ..." : "");
+            string line = string.Format("[PHYSX] {0}: {1}, {2} live joints: fastest {3} {4:F2} m/s {5} at {6}, mass {7:F1} kg; widest gap {8:F3} m, joint {9} {10} - {11}; held {12}: {13}",
+                m_scene.PhysicsSceneName, watching ? string.Format("watch +{0:F1}s", now - m_watchStart) : "ALARM", live,
                 fastest?.Name ?? "-", fastestSpeed, fastestV, fastest?.WorldPosition, fastest?.Mass ?? 0f,
-                widestGap, widest?.Id, widest?.A.Name, widest?.B == null ? "world" : widest.B.Name);
+                widestGap, widest?.Id, widest?.A.Name, widest?.B == null ? "world" : widest.B.Name, held.Count, heldNames);
+            if (watching)
+                m_log.Info(line);
+            else
+                m_log.Warn(line);
         }
 
         // Place the body carrying `prim` so its joint frame (pos, rot in prim's frame) meets `other`'s.
